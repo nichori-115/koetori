@@ -1,0 +1,101 @@
+# Koetori（声取り）
+
+PC の中だけで動く、音声文字起こし・ライブ字幕アプリ。音声をクラウドに送らない。
+
+Offline speech-to-text and live captions for the desktop. Speech recognition and translation run entirely on your PC; no audio leaves the machine.
+
+- 音声認識: [Cohere Transcribe 03-2026](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026)（GGUF, Apache-2.0）を [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) で実行
+- 同時翻訳: [Tencent Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)（Apache-2.0）を [node-llama-cpp](https://github.com/withcatai/node-llama-cpp) で実行
+- UI: Electron + TypeScript
+
+## ダウンロード
+
+[Releases](https://github.com/nichori-115/koetori/releases) から Windows 版を取得する。
+
+- `Koetori Setup x.y.z.exe`: インストーラ（管理者権限は不要、インストール先を選べる）
+- `Koetori x.y.z.exe`: ポータブル版（インストール不要）
+
+コード署名をしていないので、初回は SmartScreen の警告が出る（「詳細情報」→「実行」）。
+
+## 機能
+
+- **ライブ字幕**: 起動するとすぐ、選んだ音声を字幕にし続ける。話している途中の言葉も仮の字幕として出し、区切りで確定させる
+- **音声ソース**: スピーカー出力（Teams・Zoom などの相手の声）かマイク入力を切り替える。スピーカー側は出力音声を直接取り込む（マイク経由ではない）
+- **同時翻訳**: 字幕の下に訳文を出す。English / 日本語 / 简体中文 / 繁體中文 / 한국어
+- **録音**: 録音中だけ音声と字幕を履歴に保存する。ライブ字幕とは独立
+- **音声ファイルの文字起こし**: wav / mp3 / m4a / mp4 / ogg / flac / webm など（ドラッグ&ドロップ可）
+- 再生位置と本文の同期、本文の手修正、全文検索
+- 書き出し: txt / 時刻・訳文付き txt / Markdown / SRT / 元音声
+- 最前面ピン、グローバルショートカット `Ctrl+Alt+R` で録音開始/停止
+- 録音は逐次ディスクに書くので、アプリが落ちても残る
+
+## 初回起動
+
+モデルは exe に同梱せず、初回に Hugging Face から自動でダウンロードする。
+
+| モデル | サイズ | いつ |
+|---|---|---|
+| Cohere Transcribe 03-2026 Q5_K_M | 約 1.8 GB | 初回起動時 |
+| Hy-MT3 1.8B Q4_K_M | 約 1.1 GB | 翻訳を初めて有効にしたとき |
+
+- 中断しても続きから再開する
+- OS のプロキシ設定（PAC 含む）に従う
+- ダウンロード中も録音はできる。文字起こしはモデルの準備ができてから行う
+
+## 動作環境
+
+- Windows 10/11 x64
+- Microsoft Visual C++ 2015–2022 再頒布可能パッケージ (x64) 14.40 以上（古いと推論エンジンが起動時に落ちる）
+- メモリ 8 GB 以上推奨
+- GPU は不要。Vulkan 対応 GPU があれば自動で使う
+
+macOS（Apple Silicon）でも開発用に動くが、配布はしていない。スピーカー出力を取り込むには「画面とシステムオーディオの収録」の許可が要る。
+
+## 組織内で配る場合
+
+`resources/koetori.config.example.json` を `koetori.config.json` にリネームし、`Koetori.exe` と同じフォルダ（またはその `resources\`）に置くと、全員の既定値を決められる。各ユーザーが設定画面で変えた値が優先される。
+
+```json
+{
+  "modelPath": "",
+  "modelDownloadUrl": "http://intranet.example/koetori/cohere-transcribe-03-2026-Q5_K_M.gguf",
+  "translateModelDownloadUrl": "http://intranet.example/koetori/Hy-MT3-1.8B-Q4_K_M.gguf",
+  "language": "ja"
+}
+```
+
+外部に出られない環境では、モデルを社内サーバーに置いて `modelDownloadUrl` / `translateModelDownloadUrl` を向けるか、GGUF を `%APPDATA%\Koetori\models\` に置く。
+
+## プライバシー
+
+- 音声・文字起こし結果・設定は `%APPDATA%\Koetori\` にだけ保存する
+- 外部への通信はモデルのダウンロードだけ
+
+## 制約
+
+Cohere Transcribe 03-2026 の仕様による:
+
+- 言語は事前に 1 つ選ぶ（自動判定なし）。対応: ja, en, zh, ko, fr, de, es, it, pt, nl, pl, el, vi, ar
+- 話者分離なし
+- 単語単位のタイムスタンプなし（無音区切りの区間ごとに時刻を付けている）
+
+## 開発
+
+```bash
+npm install
+npm start
+```
+
+Windows 版のビルド（Windows 上、または Mac からクロスビルド。Mac では署名用に wine が要る）:
+
+```bash
+npm run dist:win
+```
+
+`release/` にインストーラとポータブル版ができる。Mac からのクロスビルドでは、`scripts/fetch-win-natives.mjs` が Windows 用のネイティブモジュールを取ってくる。
+
+## ライセンス
+
+アプリ本体: MIT
+
+使用しているもの: transcribe.cpp (MIT) / llama.cpp・node-llama-cpp (MIT) / ggml (MIT) / Cohere Transcribe 03-2026 (Apache-2.0) / Tencent Hy-MT3 1.8B (Apache-2.0)。Cohere の元モデルは Hugging Face 上で利用規約への同意が必要な gated リポジトリなので、組織で使う場合は規約を確認すること。

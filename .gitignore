@@ -7,3 +7,6 @@ build
 # docs (kept local only)
 *.md
 screenshots/
+
+# public README is tracked; internal notes stay local
+!README.md
