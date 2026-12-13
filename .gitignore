@@ -1,0 +1,9 @@
+node_modules
+dist
+release
+build
+.DS_Store
+
+# docs (kept local only)
+*.md
+screenshots/

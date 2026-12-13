@@ -1,0 +1,107 @@
+// Resumable, retrying model downloader. Uses Electron's net.fetch so the OS / corporate proxy applies.
+import { net } from 'electron';
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import * as store from './store.mjs';
+
+export interface DlState {
+  kind: store.ModelKind;
+  state: 'idle' | 'downloading' | 'retrying' | 'done' | 'error';
+  got: number; total: number; bytesPerSec: number;
+  error?: string; attempt?: number;
+}
+
+const states = new Map<store.ModelKind, DlState>();
+const running = new Map<store.ModelKind, Promise<string>>();
+const aborts = new Map<store.ModelKind, AbortController>();
+let listener: (s: DlState) => void = () => {};
+export function onProgress(fn: (s: DlState) => void) { listener = fn; }
+
+export function getState(kind: store.ModelKind): DlState {
+  return states.get(kind) ?? { kind, state: 'idle', got: 0, total: 0, bytesPerSec: 0 };
+}
+function set(kind: store.ModelKind, patch: Partial<DlState>) {
+  const s = { ...getState(kind), ...patch };
+  states.set(kind, s);
+  listener(s);
+}
+
+export function cancel(kind: store.ModelKind) { aborts.get(kind)?.abort(); }
+
+const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((res, rej) => {
+  const t = setTimeout(res, ms);
+  signal.addEventListener('abort', () => { clearTimeout(t); rej(new Error('キャンセルしました')); }, { once: true });
+});
+
+/** Download (or resume) a model; resolves with the final path. Concurrent calls share one download. */
+export function download(kind: store.ModelKind): Promise<string> {
+  const existing = running.get(kind);
+  if (existing) return existing;
+  const ac = new AbortController();
+  aborts.set(kind, ac);
+  const p = (async () => {
+    const url = store.modelDownloadUrl(kind);
+    const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || `${kind}.gguf`);
+    await fsp.mkdir(store.modelsDir(), { recursive: true });
+    const dest = path.join(store.modelsDir(), name);
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 30; attempt++) {
+      try {
+        await once(kind, url, dest, ac.signal);
+        set(kind, { state: 'done', error: undefined });
+        return dest;
+      } catch (e) {
+        if (ac.signal.aborted) { set(kind, { state: 'error', error: 'キャンセルしました' }); throw e; }
+        lastErr = e as Error;
+        set(kind, { state: 'retrying', error: lastErr.message, attempt: attempt + 1 });
+        await sleep(Math.min(60_000, 2000 * 2 ** Math.min(attempt, 5)), ac.signal);
+      }
+    }
+    set(kind, { state: 'error', error: lastErr?.message });
+    throw lastErr;
+  })().finally(() => { running.delete(kind); aborts.delete(kind); });
+  running.set(kind, p);
+  return p;
+}
+
+async function once(kind: store.ModelKind, url: string, dest: string, signal: AbortSignal) {
+  const part = dest + '.part';
+  let have = 0;
+  try { have = (await fsp.stat(part)).size; } catch { /* fresh */ }
+  const res = await net.fetch(url, { signal, headers: have ? { Range: `bytes=${have}-` } : {} });
+  if (res.status === 416 && have) {       // already complete
+    await fsp.rename(part, dest);
+    return;
+  }
+  if (res.status !== 200 && res.status !== 206) throw new Error(`HTTP ${res.status}`);
+  if (!res.body) throw new Error('empty response');
+  const resumed = res.status === 206;
+  const len = Number(res.headers.get('content-length')) || 0;
+  const total = resumed ? have + len : len;
+  let got = resumed ? have : 0;
+  set(kind, { state: 'downloading', got, total, error: undefined });
+  const out = fs.createWriteStream(part, { flags: resumed ? 'a' : 'w' });
+  const reader = res.body.getReader();
+  let winStart = Date.now(), winBytes = 0, lastEmit = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.byteLength; winBytes += value.byteLength;
+      if (!out.write(value)) await new Promise((r) => out.once('drain', r));
+      const now = Date.now();
+      if (now - lastEmit > 400) {
+        const bps = winBytes / Math.max(0.001, (now - winStart) / 1000);
+        if (now - winStart > 3000) { winStart = now; winBytes = 0; }
+        lastEmit = now;
+        set(kind, { state: 'downloading', got, total, bytesPerSec: bps });
+      }
+    }
+  } finally {
+    await new Promise<void>((r) => out.end(() => r()));
+  }
+  if (total && got < total) throw new Error('接続が途中で切れました');
+  await fsp.rename(part, dest);
+  set(kind, { got, total });
+}

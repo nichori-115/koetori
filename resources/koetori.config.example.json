@@ -1,0 +1,9 @@
+{
+  "_comment": "社内配布用: このファイルを koetori.config.json にリネームして Koetori.exe と同じフォルダ（または resources フォルダ）に置くと、全ユーザーの既定値になります。",
+  "modelPath": "",
+  "modelDownloadUrl": "https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf/resolve/main/cohere-transcribe-03-2026-Q5_K_M.gguf",
+  "translateModelDownloadUrl": "https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf",
+  "language": "ja",
+  "backend": "auto",
+  "liveTranscribe": true
+}

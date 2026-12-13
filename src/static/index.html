@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+  <title>Koetori</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="bar">
+    <div class="tl-space"></div>
+
+    <div class="pill seg" id="srcseg">
+      <button id="src-sys" title="スピーカー出力（PC から流れる音：会議の相手の声など）">
+        <svg viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></svg>
+      </button>
+      <button id="src-mic" title="マイク入力（自分の声）">
+        <svg viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5v3"/></svg>
+      </button>
+    </div>
+
+    <label class="pill sel" title="話している言語">
+      <select id="lang">
+        <option value="ja">日本語</option><option value="en">English</option>
+        <option value="zh">中文</option><option value="ko">한국어</option>
+        <option value="fr">Français</option><option value="de">Deutsch</option>
+        <option value="es">Español</option><option value="it">Italiano</option>
+        <option value="pt">Português</option><option value="nl">Nederlands</option>
+        <option value="pl">Polski</option><option value="el">Ελληνικά</option>
+        <option value="vi">Tiếng Việt</option><option value="ar">العربية</option>
+      </select>
+      <svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+    </label>
+
+    <label class="pill sel" title="同時翻訳（Hy-MT3・この PC 内で実行）">
+      <select id="tr">
+        <option value="off">翻訳</option>
+        <option value="en">→ English</option>
+        <option value="ja">→ 日本語</option>
+        <option value="zh-hans">→ 简体中文</option>
+        <option value="zh-hant">→ 繁體中文</option>
+        <option value="ko">→ 한국어</option>
+      </select>
+      <svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>
+    </label>
+
+    <div class="pop-wrap">
+      <button class="pill round" id="more" title="その他">
+        <svg viewBox="0 0 24 24" class="fill"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+      </button>
+      <div class="pop" id="more-pop" hidden>
+        <button data-act="import">音声ファイルを読み込む…</button>
+        <button data-act="library">録音の履歴</button>
+        <button data-act="clear">字幕を消去</button>
+        <hr>
+        <button data-act="settings">設定…</button>
+        <button data-act="models">モデルのフォルダを開く</button>
+      </div>
+    </div>
+
+    <div class="flex"></div>
+
+    <button class="pill round" id="pin" title="常に手前に表示">
+      <svg viewBox="0 0 24 24"><path d="M9 3.5h6M10 3.5v5.5l-3 4h10l-3-4V3.5M12 13v7.5"/></svg>
+    </button>
+    <button class="pill round" id="lib" title="録音の履歴">
+      <svg viewBox="0 0 24 24"><path d="M5 6.5h14M5 12h14M5 17.5h9"/></svg>
+    </button>
+    <button class="pill rec" id="rec">
+      <span class="ring"><span class="core"></span></span><span class="lbl">録音開始</span>
+    </button>
+    <div class="wc-space"></div>
+  </header>
+
+  <main>
+    <section id="live" class="view">
+      <div id="captions" class="captions"></div>
+      <div id="empty" class="empty">
+        <div id="empty-icon"></div>
+        <p id="empty-text"></p>
+        <div id="empty-extra"></div>
+      </div>
+    </section>
+
+    <section id="library" class="view" hidden>
+      <aside class="lib-side">
+        <input id="search" type="search" placeholder="検索">
+        <ul id="list"></ul>
+      </aside>
+      <div id="detail" class="lib-detail"></div>
+    </section>
+  </main>
+
+  <footer class="status">
+    <span class="sdot" id="sdot"></span><span id="stext"></span>
+    <span class="meter" id="smeter" hidden><i></i></span>
+    <span class="flex"></span>
+    <span id="sright" class="muted"></span>
+  </footer>
+
+  <dialog id="settings">
+    <form method="dialog" class="dlg">
+      <h2>設定</h2>
+
+      <h3>音声認識モデル（Cohere Transcribe）</h3>
+      <div id="m-status" class="mstatus"></div>
+      <div class="row wrap">
+        <button type="button" id="m-pick">ファイルを選択…</button>
+        <button type="button" id="m-dir">フォルダを開く</button>
+        <button type="button" id="m-dl">再ダウンロード</button>
+      </div>
+
+      <h3>翻訳モデル（Tencent Hy-MT3 1.8B）</h3>
+      <div id="t-status" class="mstatus"></div>
+
+      <h3>認識</h3>
+      <label class="field">計算デバイス
+        <select id="s-backend">
+          <option value="auto">自動（GPUがあれば使用）</option>
+          <option value="cpu">CPU のみ</option>
+          <option value="vulkan">GPU (Vulkan)</option>
+          <option value="metal">GPU (Metal / Mac)</option>
+        </select>
+      </label>
+      <label class="field">CPU スレッド数 <input id="s-threads" type="number" min="0" max="64" step="1"><small>0 = 自動</small></label>
+      <label class="field">マイク <select id="s-mic"></select></label>
+
+      <details><summary>検出された計算デバイス</summary><pre id="devices"></pre></details>
+      <div class="row end"><button value="close" class="primary">閉じる</button></div>
+    </form>
+  </dialog>
+
+
+  <div id="toast" hidden></div>
+  <div id="drop" hidden>ドロップして読み込む</div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,100 @@
+{
+  "name": "koetori",
+  "productName": "Koetori",
+  "version": "0.1.0",
+  "description": "Voice recorder + transcription powered by Cohere Transcribe",
+  "main": "dist/main/main.mjs",
+  "author": "Takaki",
+  "license": "MIT",
+  "scripts": {
+    "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && node scripts/copy-static.mjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "dist:win": "npm run build && node scripts/fetch-win-natives.mjs && electron-builder --win --x64",
+    "dist:mac": "npm run build && electron-builder --mac"
+  },
+  "build": {
+    "appId": "local.koetori.app",
+    "productName": "Koetori",
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "files": [
+        "!node_modules/@transcribe-cpp/darwin-*",
+        "!node_modules/@transcribe-cpp/linux-*",
+        "!node_modules/@koromix/koffi-darwin-*",
+        "!node_modules/@koromix/koffi-linux-*",
+        "!node_modules/@node-llama-cpp/mac-*",
+        "!node_modules/@node-llama-cpp/linux-*"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "category": "public.app-category.productivity",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "録音のためにマイクを使用します",
+        "NSAudioCaptureUsageDescription": "システム音声の録音に使用します"
+      },
+      "files": [
+        "!node_modules/@transcribe-cpp/win32-*",
+        "!node_modules/@transcribe-cpp/linux-*",
+        "!node_modules/@koromix/koffi-win32-*",
+        "!node_modules/@koromix/koffi-linux-*"
+      ]
+    },
+    "asarUnpack": [
+      "node_modules/@transcribe-cpp/**",
+      "node_modules/koffi/**",
+      "node_modules/@koromix/**",
+      "node_modules/node-llama-cpp/**",
+      "node_modules/@node-llama-cpp/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/koetori.config.example.json",
+        "to": "koetori.config.example.json"
+      }
+    ]
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.2",
+    "electron-builder": "^26.18.0",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "node-llama-cpp": "^3.22.4",
+    "transcribe-cpp": "^0.6.0"
+  },
+  "optionalDependencies": {
+    "@koromix/koffi-win32-x64": "3.4.1",
+    "@transcribe-cpp/win32-x64-cpu-vulkan": "0.6.0",
+    "@node-llama-cpp/win-x64": "3.22.4",
+    "@node-llama-cpp/win-x64-vulkan": "3.22.4"
+  }
+}
