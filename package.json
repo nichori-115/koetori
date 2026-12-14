@@ -10,6 +10,8 @@
     "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json && node scripts/copy-static.mjs",
     "start": "npm run build && electron .",
     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "lint": "npm run typecheck",
+    "test": "npm run build && node --test test/*.test.mjs",
     "dist:win": "npm run build && node scripts/fetch-win-natives.mjs && electron-builder --win --x64",
     "dist:mac": "npm run build && electron-builder --mac"
   },
