@@ -17,7 +17,11 @@ if (!app.requestSingleInstanceLock()) app.quit();
 if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features', 'MacLoopbackAudioForScreenShare,MacSckSystemAudioLoopbackOverride');
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
-function send(channel: string, ...args: unknown[]) { win?.webContents.send(channel, ...args); }
+function send(channel: string, ...args: unknown[]) {
+  // Status updates can arrive after the window is gone (e.g. asr.unload() on quit).
+  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+  win.webContents.send(channel, ...args);
+}
 function logLine(line: string) {
   fsp.appendFile(path.join(app.getPath('userData'), 'koetori.log'), `${new Date().toISOString()} ${String(line).slice(0, 500)}\n`).catch(() => {});
 }
@@ -38,6 +42,7 @@ function createWindow() {
   win.once('ready-to-show', () => win?.show());
   win.webContents.setWindowOpenHandler(({ url }) => { if (url.startsWith('https://')) shell.openExternal(url); return { action: 'deny' }; });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('closed', () => { win = null; });
 }
 
 app.whenReady().then(async () => {
