@@ -49,12 +49,16 @@ body.win .wc-space { width: 138px; }
   .pill.seg button { width: 38px; padding: 0; }
   .pill.seg .src-lbl { display: none; }
 }
+@media (max-width: 780px) {
+  .bar { gap: 6px; }
+  .pill.seg button { width: 32px; }
+}
 .pill.sel { position: relative; padding: 0 30px 0 14px; cursor: pointer; }
 .pill.sel select { field-sizing: content; appearance: none; background: transparent; border: none; color: inherit; font: inherit; outline: none; cursor: pointer; padding: 0; }
 .pill.sel select option { background: #2a2c35; color: var(--ink); }
 .pill.sel .chev { position: absolute; right: 10px; width: 15px; height: 15px; pointer-events: none; stroke-width: 2.2; }
 .pill.sel.active { color: var(--tr); }
-.pill.rec { padding: 0 16px 0 10px; gap: 10px; font-weight: 500; }
+.pill.rec { padding: 0 16px 0 10px; gap: 10px; font-weight: 500; white-space: nowrap; flex: none; }
 .ring { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--rec); display: grid; place-items: center; }
 .core { width: 9px; height: 9px; border-radius: 50%; background: var(--rec); transition: all .2s; }
 .pill.rec.on { background: rgba(255,77,79,.18); border-color: rgba(255,77,79,.35); }
