@@ -157,6 +157,17 @@ function toTypedError(err: unknown, source: 'mic' | 'system'): CaptureError {
   return new CaptureError('unknown', source, e?.message || String(err));
 }
 
+/**
+ * System output is captured unprocessed. With plain `audio: true` Chromium turns on echo cancellation,
+ * noise suppression and automatic gain control, and its AGC drives the capture device's *system* volume:
+ * on a loopback device it turned the level down to -66 dB and left it there, so capture went silent.
+ * Without processing a device that cannot start also fails with NotReadableError instead of a live,
+ * empty track.
+ */
+export const SYSTEM_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: false, noiseSuppression: false, autoGainControl: false,
+};
+
 export async function acquireSystemStream(
   mediaDevices: Pick<MediaDevices, 'getDisplayMedia'> | undefined,
   platform: string,
@@ -170,7 +181,7 @@ export async function acquireSystemStream(
   // for constraint reasons (or on macOS where ScreenCaptureKit hooks screen sharing).
   if (platform !== 'darwin') {
     try {
-      const s = await mediaDevices.getDisplayMedia({ audio: true, video: false });
+      const s = await mediaDevices.getDisplayMedia({ audio: SYSTEM_AUDIO_CONSTRAINTS, video: false });
       stripVideoTracks(s);
       if (hasLiveAudio(s)) return s;
       stopTracks(s);
@@ -182,7 +193,7 @@ export async function acquireSystemStream(
 
   let stream: MediaStream;
   try {
-    stream = await mediaDevices.getDisplayMedia({ audio: true, video: true });
+    stream = await mediaDevices.getDisplayMedia({ audio: SYSTEM_AUDIO_CONSTRAINTS, video: true });
   } catch (e) {
     throw toTypedError(e, 'system');
   }

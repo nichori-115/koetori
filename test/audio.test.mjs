@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import {
   Capture,
   CaptureError,
+  SYSTEM_AUDIO_CONSTRAINTS,
   TestAudioBuffer,
   acquireSystemStream,
   classifyCaptureError,
   encodeWav,
   toPcm16,
 } from '../dist/renderer/audio.js';
+
+const RAW = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
 
 function makeTrack(kind, readyState = 'live') {
   const listeners = new Map();
@@ -57,7 +60,24 @@ test('acquireSystemStream requests audio-only on Windows and avoids video captur
     'win32',
   );
   assert.equal(res, stream);
-  assert.deepEqual(calls, [{ audio: true, video: false }]);
+  assert.deepEqual(calls, [{ audio: RAW, video: false }]);
+});
+
+test('system audio is requested without echo cancellation, noise suppression or auto gain', () => {
+  assert.deepEqual(SYSTEM_AUDIO_CONSTRAINTS, RAW);
+});
+
+test('acquireSystemStream on macOS requests video with unprocessed audio and drops the video track', async () => {
+  const calls = [];
+  const videoTrack = makeTrack('video', 'live');
+  const stream = makeStream([makeTrack('audio', 'live')], [videoTrack]);
+  const res = await acquireSystemStream(
+    { async getDisplayMedia(constraints) { calls.push(constraints); return stream; } },
+    'darwin',
+  );
+  assert.equal(res, stream);
+  assert.deepEqual(calls, [{ audio: RAW, video: true }]);
+  assert.equal(videoTrack.stopped, true);
 });
 
 test('acquireSystemStream falls back to video:true on Windows when audio-only is rejected by constraints', async () => {
@@ -80,7 +100,7 @@ test('acquireSystemStream falls back to video:true on Windows when audio-only is
     'win32',
   );
   assert.equal(res, fallbackStream);
-  assert.deepEqual(calls, [{ audio: true, video: false }, { audio: true, video: true }]);
+  assert.deepEqual(calls, [{ audio: RAW, video: false }, { audio: RAW, video: true }]);
   assert.equal(videoTrack.stopped, true);
   assert.equal(fallbackStream.getVideoTracks().length, 0);
 });
