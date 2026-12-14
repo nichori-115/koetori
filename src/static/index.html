@@ -130,7 +130,27 @@
         </select>
       </label>
       <label class="field">CPU スレッド数 <input id="s-threads" type="number" min="0" max="64" step="1"><small>0 = 自動</small></label>
+
+      <h3>音声入力・テスト</h3>
       <label class="field">マイク <select id="s-mic"></select></label>
+      <div class="input-test">
+        <div class="row wrap">
+          <select id="t-source" aria-label="テストする音声ソース">
+            <option value="system">PC音声（システム出力）</option>
+            <option value="mic">マイク</option>
+            <option value="mix">両方（マイク＋PC音声）</option>
+          </select>
+          <button type="button" id="t-toggle">テスト開始</button>
+          <button type="button" id="t-apply" hidden>このソースを使う</button>
+        </div>
+        <div class="tmeter-row">
+          <span class="sdot" id="t-dot"></span>
+          <div class="tmeter" id="t-meter"><i></i></div>
+          <span class="tpeak" id="t-peak">0%</span>
+        </div>
+        <div id="t-msg" class="small muted">テストしたい音声ソースを選んで「テスト開始」を押してください。</div>
+        <audio id="t-audio" controls hidden></audio>
+      </div>
       <p id="s-audio-note" class="small muted"></p>
 
       <details><summary>検出された計算デバイス</summary><pre id="devices"></pre></details>

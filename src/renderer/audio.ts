@@ -310,6 +310,71 @@ export function toPcm16(f: Float32Array): Uint8Array {
   return new Uint8Array(out.buffer);
 }
 
+/** Encode mono float32 PCM into a standard 16-bit PCM WAV file for local playback. */
+export function encodeWav(pcm: Float32Array, sampleRate = SR): Uint8Array {
+  const pcm16 = toPcm16(pcm);
+  const out = new Uint8Array(44 + pcm16.byteLength);
+  const view = new DataView(out.buffer);
+  const writeStr = (off: number, s: string) => { for (let i = 0; i < s.length; i++) out[off + i] = s.charCodeAt(i); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + pcm16.byteLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, pcm16.byteLength, true);
+  out.set(pcm16, 44);
+  return out;
+}
+
+/** Keeps at most `maxSamples` of recent PCM audio for short input-test playback. */
+export class TestAudioBuffer {
+  private chunks: Float32Array[] = [];
+  private total = 0;
+
+  constructor(private readonly maxSamples = SR * 15) {}
+
+  push(pcm: Float32Array): void {
+    if (!pcm.length) return;
+    const copy = new Float32Array(pcm);
+    this.chunks.push(copy);
+    this.total += copy.length;
+    while (this.total > this.maxSamples && this.chunks.length > 1) {
+      this.total -= this.chunks.shift()!.length;
+    }
+    if (this.total > this.maxSamples && this.chunks.length === 1) {
+      const only = this.chunks[0];
+      this.chunks[0] = only.slice(only.length - this.maxSamples);
+      this.total = this.chunks[0].length;
+    }
+  }
+
+  get length(): number {
+    return this.total;
+  }
+
+  clear(): void {
+    this.chunks = [];
+    this.total = 0;
+  }
+
+  toFloat32Array(): Float32Array {
+    const out = new Float32Array(this.total);
+    let off = 0;
+    for (const c of this.chunks) {
+      out.set(c, off);
+      off += c.length;
+    }
+    return out;
+  }
+}
+
 /** Decode any browser-decodable audio/video file to 16 kHz mono float32. */
 export async function decodeToMono16k(bytes: Uint8Array): Promise<Float32Array> {
   const ctx = new AudioContext({ sampleRate: SR });

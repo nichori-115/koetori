@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   Capture,
   CaptureError,
+  TestAudioBuffer,
   acquireSystemStream,
   classifyCaptureError,
+  encodeWav,
   toPcm16,
 } from '../dist/renderer/audio.js';
 
@@ -251,4 +253,34 @@ test('toPcm16 clamps and converts float32 samples', () => {
   const bytes = toPcm16(new Float32Array([-1.5, -1, 0, 1, 1.5]));
   const i16 = new Int16Array(bytes.buffer);
   assert.deepEqual(Array.from(i16), [-32768, -32768, 0, 32767, 32767]);
+});
+
+test('encodeWav produces a valid 16kHz mono PCM16 WAV header and payload', () => {
+  const wav = encodeWav(new Float32Array([0, 0.5, -0.5]));
+  assert.equal(wav.byteLength, 44 + 6);
+  assert.equal(Buffer.from(wav.subarray(0, 4)).toString('ascii'), 'RIFF');
+  assert.equal(Buffer.from(wav.subarray(8, 12)).toString('ascii'), 'WAVE');
+  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  assert.equal(view.getUint32(4, true), 36 + 6);
+  assert.equal(view.getUint16(20, true), 1);
+  assert.equal(view.getUint16(22, true), 1);
+  assert.equal(view.getUint32(24, true), 16000);
+  assert.equal(view.getUint16(34, true), 16);
+  assert.equal(view.getUint32(40, true), 6);
+});
+
+test('TestAudioBuffer caps retained samples to maxSamples', () => {
+  const buf = new TestAudioBuffer(5);
+  buf.push(new Float32Array([1, 2, 3]));
+  buf.push(new Float32Array([4, 5, 6]));
+  assert.equal(buf.length, 3);
+  assert.deepEqual(Array.from(buf.toFloat32Array()), [4, 5, 6]);
+
+  const buf2 = new TestAudioBuffer(4);
+  buf2.push(new Float32Array([10, 20, 30, 40, 50, 60]));
+  assert.equal(buf2.length, 4);
+  assert.deepEqual(Array.from(buf2.toFloat32Array()), [30, 40, 50, 60]);
+
+  buf2.clear();
+  assert.equal(buf2.length, 0);
 });

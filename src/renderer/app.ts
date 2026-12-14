@@ -1,5 +1,5 @@
 import type { RecordingMeta, Settings, AsrStatus, Segment, DlState, MtStatus } from './types.js';
-import { Capture, type CaptureSource, classifyCaptureError, toPcm16, decodeToMono16k, listMics, mimeFor, SR } from './audio.js';
+import { Capture, type CaptureSource, TestAudioBuffer, classifyCaptureError, encodeWav, toPcm16, decodeToMono16k, listMics, mimeFor, SR } from './audio.js';
 import { Segmenter, segmentAll } from './segmenter.js';
 
 const api = window.api;
@@ -580,16 +580,195 @@ function renderSettingsStatus() {
   }
 }
 
-async function openSettings() {
-  ($('#s-backend') as HTMLSelectElement).value = settings.backend;
-  ($('#s-threads') as HTMLInputElement).value = String(settings.threads);
+async function refreshMicList(selectedId = settings.micDeviceId) {
   const micSel = $('#s-mic') as HTMLSelectElement;
   micSel.replaceChildren(h('option', { value: '' }, '既定のマイク'));
   try { for (const d of await listMics()) if (d.deviceId !== 'default') micSel.append(h('option', { value: d.deviceId }, d.label || 'マイク')); } catch { /* */ }
-  micSel.value = settings.micDeviceId;
+  micSel.value = selectedId;
+}
+
+const inputTest = {
+  cap: null as Capture | null,
+  runId: 0,
+  running: false,
+  starting: false,
+  source: 'system' as CaptureSource,
+  buf: new TestAudioBuffer(),
+  timer: 0,
+  startedAt: 0,
+  heardSpeech: false,
+  pausedListener: false,
+  audioUrl: null as string | null,
+  dotClass: '',
+  message: 'テストしたい音声ソースを選んで「テスト開始」を押してください。',
+};
+
+function clearInputTestAudio() {
+  const audio = $('#t-audio') as HTMLAudioElement;
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.hidden = true;
+  if (inputTest.audioUrl) {
+    URL.revokeObjectURL(inputTest.audioUrl);
+    inputTest.audioUrl = null;
+  }
+}
+
+function renderInputTest() {
+  const btn = $('#t-toggle') as HTMLButtonElement;
+  const applyBtn = $('#t-apply') as HTMLButtonElement;
+  const srcSel = $('#t-source') as HTMLSelectElement;
+  srcSel.value = inputTest.source;
+  btn.disabled = inputTest.starting;
+  btn.textContent = inputTest.running ? 'テスト停止' : inputTest.starting ? '開始中…' : 'テスト開始';
+  btn.classList.toggle('primary', !inputTest.running);
+  applyBtn.hidden = inputTest.source === settings.source;
+  $('#t-dot').className = `sdot ${inputTest.dotClass}`;
+  $('#t-msg').textContent = inputTest.message;
+  if (!inputTest.running) {
+    $('#t-meter i').style.width = '0%';
+    $('#t-peak').textContent = '0%';
+  }
+}
+
+function tickInputTest() {
+  if (!inputTest.running || !inputTest.cap) return;
+  const lvl = Math.min(100, Math.round(Math.sqrt(inputTest.cap.level) * 110));
+  $('#t-meter i').style.width = `${lvl}%`;
+  $('#t-peak').textContent = `${lvl}%`;
+  if (inputTest.cap.level > 0.008) inputTest.heardSpeech = true;
+  if (inputTest.heardSpeech) {
+    inputTest.dotClass = 'ok';
+    inputTest.message = '音声を検出しています（テスト停止で再生確認できます）';
+  } else if (Date.now() - inputTest.startedAt > 3000) {
+    inputTest.dotClass = 'warn';
+    inputTest.message = inputTest.source === 'mic'
+      ? '音声が検出されません。マイクのミュートやデバイス選択を確認してください。'
+      : inputTest.source === 'mix'
+        ? '音声が検出されません。マイクまたは PC の再生状態を確認してください。'
+        : '音声が検出されません。PC で音声を再生し、既定の再生デバイスになっているか確認してください。';
+  } else {
+    inputTest.dotClass = 'warn';
+    inputTest.message = '入力を確認しています… 声を出すか PC で音声を再生してください。';
+  }
+  $('#t-dot').className = `sdot ${inputTest.dotClass}`;
+  $('#t-msg').textContent = inputTest.message;
+}
+
+async function startInputTest() {
+  if (inputTest.running || inputTest.starting) return;
+  if (rec) {
+    inputTest.dotClass = 'warn';
+    inputTest.message = '録音中は入力テストを開始できません（録音停止後に実行してください）。';
+    renderInputTest();
+    return;
+  }
+  const runId = ++inputTest.runId;
+  inputTest.starting = true;
+  inputTest.heardSpeech = false;
+  inputTest.buf.clear();
+  clearInputTestAudio();
+  inputTest.dotClass = 'warn';
+  inputTest.message = '入力テストを開始しています…';
+  renderInputTest();
+
+  const src = inputTest.source;
+  const usesSystem = src === 'system' || src === 'mix';
+  try {
+    if (listener.running) {
+      inputTest.pausedListener = true;
+      await stopListening();
+    }
+    if (usesSystem && api.platform === 'darwin') {
+      const access = await api.screenAccess();
+      if (access === 'denied' || access === 'restricted') {
+        const permErr = new Error('macOS の「画面とシステムオーディオの収録」で Koetori を許可してください（許可した後はアプリの再起動が必要です）');
+        permErr.name = 'NotAllowedError';
+        throw permErr;
+      }
+    }
+    const cap = new Capture((pcm) => { inputTest.buf.push(pcm); });
+    cap.onEnded = () => {
+      if (inputTest.cap === cap) void stopInputTest({ overrideMsg: '音声入力が途中で終了しました。', overrideDot: 'err' });
+    };
+    await cap.start(src, settings.micDeviceId, api.platform);
+    if (inputTest.runId !== runId) {
+      await cap.stop();
+      return;
+    }
+    inputTest.cap = cap;
+    inputTest.running = true;
+    inputTest.startedAt = Date.now();
+    if (src === 'mic' || src === 'mix') void refreshMicList();
+    clearInterval(inputTest.timer);
+    inputTest.timer = window.setInterval(tickInputTest, 80);
+    tickInputTest();
+  } catch (e) {
+    if (inputTest.runId === runId) {
+      const info = classifyCaptureError(e, src === 'mic' ? 'mic' : 'system', api.platform);
+      inputTest.dotClass = 'err';
+      inputTest.message = info.message;
+    }
+    if (inputTest.pausedListener) {
+      inputTest.pausedListener = false;
+      if (!listener.userPaused && asrReady()) void startListening();
+    }
+  } finally {
+    if (inputTest.runId === runId) inputTest.starting = false;
+    renderInputTest();
+  }
+}
+
+async function stopInputTest(opts: { overrideMsg?: string; overrideDot?: string; keepPaused?: boolean } = {}) {
+  inputTest.runId++;
+  inputTest.starting = false;
+  clearInterval(inputTest.timer);
+  const cap = inputTest.cap;
+  inputTest.cap = null;
+  inputTest.running = false;
+  await cap?.stop();
+
+  if (inputTest.buf.length > 0) {
+    clearInputTestAudio();
+    const wav = encodeWav(inputTest.buf.toFloat32Array());
+    inputTest.audioUrl = URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' }));
+    const audio = $('#t-audio') as HTMLAudioElement;
+    audio.src = inputTest.audioUrl;
+    audio.hidden = false;
+  }
+
+  if (opts.overrideMsg) {
+    inputTest.dotClass = opts.overrideDot ?? 'warn';
+    inputTest.message = opts.overrideMsg;
+  } else if (inputTest.buf.length > 0) {
+    inputTest.dotClass = inputTest.heardSpeech ? 'ok' : 'warn';
+    inputTest.message = inputTest.heardSpeech
+      ? 'テスト完了：音声を検出しました（下のプレイヤーで再生確認できます）。'
+      : 'テスト完了：有効な音声は検出されませんでした（再生またはデバイス設定を確認してください）。';
+  } else {
+    inputTest.dotClass = '';
+    inputTest.message = 'テストを停止しました。';
+  }
+  renderInputTest();
+
+  if (inputTest.pausedListener && !opts.keepPaused) {
+    inputTest.pausedListener = false;
+    if (!listener.userPaused && asrReady()) void startListening();
+  }
+}
+
+async function openSettings() {
+  ($('#s-backend') as HTMLSelectElement).value = settings.backend;
+  ($('#s-threads') as HTMLInputElement).value = String(settings.threads);
+  await refreshMicList();
   $('#s-audio-note').textContent = api.platform === 'darwin'
     ? 'macOS で「PC音声」「両方」を使うには「画面とシステムオーディオの収録」の許可が必要です（macOS 13 以降）。'
     : '「PC音声」は Windows の既定の再生デバイスから直接取り込みます（仮想オーディオケーブル不要）。';
+  inputTest.source = settings.source;
+  inputTest.dotClass = '';
+  inputTest.message = 'テストしたい音声ソースを選んで「テスト開始」を押してください。';
+  clearInputTestAudio();
+  renderInputTest();
   renderSettingsStatus();
   ($('#settings') as HTMLDialogElement).showModal();
   api.asrDevices().then((d) => ($('#devices').textContent = d.join('\n')));
@@ -601,7 +780,38 @@ function bindSettings() {
   $('#s-threads').addEventListener('change', (e) => save({ threads: Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0) }));
   $('#s-mic').addEventListener('change', async (e) => {
     await save({ micDeviceId: (e.target as HTMLSelectElement).value });
-    if ((settings.source === 'mic' || settings.source === 'mix') && listener.running) { await stopListening(); await startListening(); }
+    if (inputTest.running && (inputTest.source === 'mic' || inputTest.source === 'mix')) {
+      await stopInputTest({ keepPaused: true });
+      await startInputTest();
+    } else if ((settings.source === 'mic' || settings.source === 'mix') && listener.running) {
+      await stopListening();
+      await startListening();
+    }
+  });
+  $('#t-source').addEventListener('change', async (e) => {
+    inputTest.source = (e.target as HTMLSelectElement).value as CaptureSource;
+    renderInputTest();
+    if (inputTest.running) {
+      await stopInputTest({ keepPaused: true });
+      await startInputTest();
+    }
+  });
+  $('#t-toggle').addEventListener('click', () => (inputTest.running ? stopInputTest() : startInputTest()));
+  $('#t-apply').addEventListener('click', async () => {
+    if (inputTest.running || inputTest.pausedListener) {
+      settings = await api.setSettings({ source: inputTest.source });
+      renderBar();
+      renderInputTest();
+    } else {
+      await setSource(inputTest.source);
+      renderInputTest();
+    }
+    toast('音声ソースを切り替えました');
+  });
+  $('#t-audio').addEventListener('play', () => { if (inputTest.running) void stopInputTest(); });
+  $('#settings').addEventListener('close', () => {
+    clearInputTestAudio();
+    if (inputTest.running || inputTest.starting || inputTest.pausedListener) void stopInputTest();
   });
   $('#m-pick').addEventListener('click', async () => { if (await api.pickModel()) { settings = await api.getSettings(); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); } });
   $('#m-dir').addEventListener('click', () => api.openModelsDir());

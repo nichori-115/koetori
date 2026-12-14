@@ -173,6 +173,12 @@ dialog::backdrop { background: rgba(0,0,0,.45); }
 .field small { color: var(--muted); }
 .check { display: flex; gap: 8px; align-items: center; margin: 10px 0; font-size: 13px; }
 .mstatus { font-size: 12.5px; padding: 10px 12px; background: var(--panel); border-radius: 10px; margin-bottom: 10px; word-break: break-all; white-space: pre-wrap; color: #c4c6d0; }
+.input-test { margin: 10px 0 6px; padding: 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--stroke); display: flex; flex-direction: column; gap: 8px; }
+.tmeter-row { display: flex; align-items: center; gap: 10px; }
+.tmeter { flex: 1; height: 8px; border-radius: 4px; background: rgba(255,255,255,.08); overflow: hidden; }
+.tmeter i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--ok), #74e39a); transition: width .07s; }
+.tpeak { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 34px; text-align: right; }
+.input-test audio { margin-top: 2px; }
 .warnbox { background: rgba(240,180,64,.1); border: 1px solid rgba(240,180,64,.3); border-radius: 10px; padding: 10px 12px; color: #f3d08a; }
 details { margin-top: 14px; font-size: 12px; color: var(--muted); }
 pre { white-space: pre-wrap; font-size: 11px; }
