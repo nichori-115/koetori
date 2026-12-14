@@ -76,7 +76,9 @@ export function loadSettings(): Settings {
   const org = orgConfig();
   delete org.modelDownloadUrl;
   delete org.translateModelDownloadUrl;
-  return { ...DEFAULTS, ...org, ...user };
+  const merged = { ...DEFAULTS, ...org, ...user };
+  if (merged.source !== 'mic' && merged.source !== 'system' && merged.source !== 'mix') merged.source = DEFAULTS.source;
+  return merged;
 }
 
 export function saveSettings(patch: Partial<Settings>): Settings {

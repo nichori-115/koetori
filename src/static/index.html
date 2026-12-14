@@ -10,12 +10,18 @@
   <header class="bar">
     <div class="tl-space"></div>
 
-    <div class="pill seg" id="srcseg">
-      <button id="src-sys" title="スピーカー出力（PC から流れる音：会議の相手の声など）">
+    <div class="pill seg" id="srcseg" role="group" aria-label="音声ソース">
+      <button id="src-sys" title="PC音声（システム出力：動画・会議など PC で再生中の音）">
         <svg viewBox="0 0 24 24"><path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/></svg>
+        <span class="src-lbl">PC音声</span>
       </button>
       <button id="src-mic" title="マイク入力（自分の声）">
         <svg viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M6 11.5a6 6 0 0 0 12 0M12 17.5v3"/></svg>
+        <span class="src-lbl">マイク</span>
+      </button>
+      <button id="src-mix" title="両方（マイク＋PC音声をミックス）">
+        <svg viewBox="0 0 24 24"><path d="M3.5 10h2.5L9.5 6.5v11L6 14H3.5z"/><rect x="14.5" y="4.5" width="5" height="9" rx="2.5"/><path d="M12.5 11.5a4.5 4.5 0 0 0 9 0M17 16v3"/></svg>
+        <span class="src-lbl">両方</span>
       </button>
     </div>
 
@@ -74,6 +80,7 @@
 
   <main>
     <section id="live" class="view">
+      <div id="cap-err" class="cap-err" hidden></div>
       <div id="captions" class="captions"></div>
       <div id="empty" class="empty">
         <div id="empty-icon"></div>
@@ -124,6 +131,7 @@
       </label>
       <label class="field">CPU スレッド数 <input id="s-threads" type="number" min="0" max="64" step="1"><small>0 = 自動</small></label>
       <label class="field">マイク <select id="s-mic"></select></label>
+      <p id="s-audio-note" class="small muted"></p>
 
       <details><summary>検出された計算デバイス</summary><pre id="devices"></pre></details>
       <div class="row end"><button value="close" class="primary">閉じる</button></div>

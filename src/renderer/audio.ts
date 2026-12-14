@@ -1,6 +1,199 @@
 // Audio capture (mic / system loopback / both) and decoding, all at 16 kHz mono.
 export const SR = 16000;
 
+export type CaptureSource = 'mic' | 'system' | 'mix';
+export type CaptureErrorCode = 'permission' | 'no-audio' | 'overconstrained' | 'busy' | 'unsupported' | 'unknown';
+
+export class CaptureError extends Error {
+  constructor(
+    public readonly code: CaptureErrorCode,
+    public readonly source: 'mic' | 'system',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'CaptureError';
+  }
+}
+
+export interface ClassifiedCaptureError {
+  code: CaptureErrorCode;
+  source: 'mic' | 'system';
+  message: string;
+  needsPermission: boolean;
+  retryable: boolean;
+}
+
+export function classifyCaptureError(
+  err: unknown,
+  fallbackSource: 'mic' | 'system',
+  platform: string,
+): ClassifiedCaptureError {
+  const src = err instanceof CaptureError ? err.source : fallbackSource;
+  const e = err as { name?: string; message?: string; code?: CaptureErrorCode };
+  const name = e?.name ?? '';
+  const code = err instanceof CaptureError ? err.code : undefined;
+
+  if (code === 'permission' || name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    if (src === 'system') {
+      if (platform === 'darwin') {
+        return {
+          code: 'permission',
+          source: 'system',
+          needsPermission: true,
+          retryable: false,
+          message: 'macOS の「画面とシステムオーディオの収録」で Koetori を許可してください（許可した後はアプリの再起動が必要です）',
+        };
+      }
+      return {
+        code: 'permission',
+        source: 'system',
+        needsPermission: false,
+        retryable: false,
+        message: 'PC音声（システム出力）の収録が許可されませんでした。アプリを再起動するか、オーディオ設定を確認してください。',
+      };
+    }
+    return {
+      code: 'permission',
+      source: 'mic',
+      needsPermission: false,
+      retryable: false,
+      message: 'マイクへのアクセスが許可されていません。OS のプライバシー設定でマイクの使用を許可してください。',
+    };
+  }
+
+  if (code === 'no-audio' || name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    if (src === 'system') {
+      return {
+        code: 'no-audio',
+        source: 'system',
+        needsPermission: false,
+        retryable: true,
+        message: platform === 'darwin'
+          ? 'システム音声を取得できませんでした。macOS 13 以降と「画面とシステムオーディオの収録」の許可、および再生デバイスを確認してください。'
+          : 'PC音声（システム出力）のオーディオを取得できませんでした。有効な再生デバイス（スピーカー／ヘッドホン）が接続されているか確認してください。',
+      };
+    }
+    return {
+      code: 'no-audio',
+      source: 'mic',
+      needsPermission: false,
+      retryable: true,
+      message: 'マイクが見つかりません。マイクが接続・有効になっているか確認してください。',
+    };
+  }
+
+  if (code === 'overconstrained' || name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return {
+      code: 'overconstrained',
+      source: src,
+      needsPermission: false,
+      retryable: false,
+      message: '選択されたマイクが見つかりません。設定画面からマイクを選び直してください。',
+    };
+  }
+
+  if (code === 'busy' || name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    return {
+      code: 'busy',
+      source: src,
+      needsPermission: false,
+      retryable: true,
+      message: src === 'mic'
+        ? 'マイクを開始できませんでした。他のアプリが使用中の可能性があります。'
+        : 'PC音声のキャプチャを開始できませんでした。再生デバイスが有効か確認してください。',
+    };
+  }
+
+  if (code === 'unsupported') {
+    return {
+      code: 'unsupported',
+      source: src,
+      needsPermission: false,
+      retryable: false,
+      message: e?.message || 'この環境では音声の取得に対応していません。',
+    };
+  }
+
+  return {
+    code: 'unknown',
+    source: src,
+    needsPermission: false,
+    retryable: true,
+    message: e?.message || String(err),
+  };
+}
+
+function stopTracks(stream: MediaStream): void {
+  stream.getTracks().forEach((t) => t.stop());
+}
+
+function stripVideoTracks(stream: MediaStream): void {
+  stream.getVideoTracks().forEach((t) => {
+    t.stop();
+    stream.removeTrack(t);
+  });
+}
+
+function hasLiveAudio(stream: MediaStream): boolean {
+  return stream.getAudioTracks().some((t) => t.readyState === 'live');
+}
+
+function toTypedError(err: unknown, source: 'mic' | 'system'): CaptureError {
+  if (err instanceof CaptureError) return err;
+  const e = err as { name?: string; message?: string };
+  const name = e?.name ?? '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return new CaptureError('permission', source, e?.message || 'Permission denied');
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return new CaptureError('no-audio', source, e?.message || 'Device not found');
+  }
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return new CaptureError('overconstrained', source, e?.message || 'Overconstrained');
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
+    return new CaptureError('busy', source, e?.message || 'Device not readable');
+  }
+  return new CaptureError('unknown', source, e?.message || String(err));
+}
+
+export async function acquireSystemStream(
+  mediaDevices: Pick<MediaDevices, 'getDisplayMedia'> | undefined,
+  platform: string,
+): Promise<MediaStream> {
+  if (!mediaDevices?.getDisplayMedia) {
+    throw new CaptureError('unsupported', 'system', 'この環境ではシステム音声の取得に対応していません。');
+  }
+
+  // On Windows/Linux, request audio-only display media first so Chromium uses WASAPI loopback
+  // without starting screen video capture. Fall back to video:true if audio-only is rejected
+  // for constraint reasons (or on macOS where ScreenCaptureKit hooks screen sharing).
+  if (platform !== 'darwin') {
+    try {
+      const s = await mediaDevices.getDisplayMedia({ audio: true, video: false });
+      stripVideoTracks(s);
+      if (hasLiveAudio(s)) return s;
+      stopTracks(s);
+    } catch (e) {
+      const typed = toTypedError(e, 'system');
+      if (typed.code === 'permission') throw typed;
+    }
+  }
+
+  let stream: MediaStream;
+  try {
+    stream = await mediaDevices.getDisplayMedia({ audio: true, video: true });
+  } catch (e) {
+    throw toTypedError(e, 'system');
+  }
+  stripVideoTracks(stream);
+  if (!hasLiveAudio(stream)) {
+    stopTracks(stream);
+    throw new CaptureError('no-audio', 'system', 'システム音声のオーディオトラックを取得できませんでした。');
+  }
+  return stream;
+}
+
 export async function listMics(): Promise<MediaDeviceInfo[]> {
   return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
 }
@@ -18,9 +211,10 @@ export class Capture {
 
   constructor(private onData: (pcm: Float32Array) => void) {}
 
-  async start(source: 'mic' | 'system' | 'mix', micDeviceId: string): Promise<void> {
+  async start(source: CaptureSource, micDeviceId: string, platform = 'win32'): Promise<void> {
     // The context runs at 16 kHz; Chromium resamples every source for us.
     this.ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
+    if (this.ctx.state === 'suspended') await this.ctx.resume();
     await this.ctx.audioWorklet.addModule('recorder-worklet.js');
     this.node = new AudioWorkletNode(this.ctx, 'recorder', { channelCount: 1, channelCountMode: 'explicit' });
     this.node.port.onmessage = (e) => {
@@ -32,25 +226,59 @@ export class Capture {
       this.level = p;
       this.onData(pcm);
     };
+
+    const connectStream = (s: MediaStream) => {
+      const srcNode = this.ctx.createMediaStreamSource(s);
+      if (source === 'mix') {
+        const gain = this.ctx.createGain();
+        gain.gain.value = 0.85;
+        srcNode.connect(gain).connect(this.node);
+      } else {
+        srcNode.connect(this.node);
+      }
+    };
+
     try {
       if (source === 'mic' || source === 'mix') {
-        const s = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            deviceId: micDeviceId ? { exact: micDeviceId } : undefined,
-            echoCancellation: source === 'mix', noiseSuppression: true, autoGainControl: true, channelCount: 1,
-          },
-        });
+        if (!navigator.mediaDevices?.getUserMedia) {
+          throw new CaptureError('unsupported', 'mic', 'この環境ではマイク入力に対応していません。');
+        }
+        let s: MediaStream;
+        try {
+          s = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              deviceId: micDeviceId ? { exact: micDeviceId } : undefined,
+              echoCancellation: source === 'mix',
+              noiseSuppression: true,
+              autoGainControl: true,
+              channelCount: 1,
+            },
+          });
+        } catch (e) {
+          throw toTypedError(e, 'mic');
+        }
+        if (!hasLiveAudio(s)) {
+          stopTracks(s);
+          throw new CaptureError('no-audio', 'mic', 'マイクのオーディオトラックを取得できませんでした。');
+        }
         this.streams.push(s);
-        this.ctx.createMediaStreamSource(s).connect(this.node);
+        connectStream(s);
       }
       if (source === 'system' || source === 'mix') {
-        const s = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: true });
-        s.getVideoTracks().forEach((t) => { t.stop(); s.removeTrack(t); });
-        if (!s.getAudioTracks().length) throw new Error('システム音声を取得できませんでした（この OS では未対応の可能性があります）');
+        const s = await acquireSystemStream(navigator.mediaDevices, platform);
         this.streams.push(s);
-        this.ctx.createMediaStreamSource(s).connect(this.node);
+        connectStream(s);
       }
-      for (const s of this.streams) for (const t of s.getAudioTracks()) t.addEventListener('ended', () => { if (!this.stopping) { this.stopping = true; this.onEnded?.(); } });
+      for (const s of this.streams) {
+        for (const t of s.getAudioTracks()) {
+          t.addEventListener('ended', () => {
+            if (!this.stopping) {
+              this.stopping = true;
+              this.onEnded?.();
+            }
+          });
+        }
+      }
     } catch (e) {
       await this.stop();
       throw e;
@@ -67,7 +295,7 @@ export class Capture {
     if (this.node) {
       await new Promise<void>((r) => { this.flushed = r; this.node.port.postMessage('flush'); setTimeout(r, 500); });
     }
-    this.streams.forEach((s) => s.getTracks().forEach((t) => t.stop()));
+    this.streams.forEach(stopTracks);
     this.streams = [];
     await this.ctx?.close().catch(() => {});
   }

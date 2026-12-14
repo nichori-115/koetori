@@ -6,6 +6,7 @@ import * as store from './store.mjs';
 import * as asr from './asr.mjs';
 import * as mt from './translate.mjs';
 import * as dl from './download.mjs';
+import { isAllowedPermissionCheck, isAllowedPermissionRequest, resolveDisplayMediaRequest } from './media-permissions.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let win: BrowserWindow | null = null;
@@ -17,6 +18,9 @@ if (process.platform === 'darwin') app.commandLine.appendSwitch('enable-features
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
 
 function send(channel: string, ...args: unknown[]) { win?.webContents.send(channel, ...args); }
+function logLine(line: string) {
+  fsp.appendFile(path.join(app.getPath('userData'), 'koetori.log'), `${new Date().toISOString()} ${String(line).slice(0, 500)}\n`).catch(() => {});
+}
 
 function createWindow() {
   const mac = process.platform === 'darwin';
@@ -42,12 +46,22 @@ app.whenReady().then(async () => {
   ]) : null);
 
   const ses = session.defaultSession;
-  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media' || perm === 'clipboard-sanitized-write'));
-  // System audio ("loopback") capture for getDisplayMedia. The video track is discarded by the renderer.
-  ses.setDisplayMediaRequestHandler((_req, cb) => {
-    desktopCapturer.getSources({ types: ['screen'] })
-      .then((sources) => cb(sources[0] ? { video: sources[0], audio: 'loopback' } : {}))
-      .catch(() => cb({}));
+  ses.setPermissionCheckHandler((_wc, perm) => isAllowedPermissionCheck(perm));
+  ses.setPermissionRequestHandler((_wc, perm, cb) => cb(isAllowedPermissionRequest(perm)));
+  // System audio ("loopback") capture for getDisplayMedia. On Windows this captures WASAPI loopback
+  // without starting screen video capture when the renderer requests { audio: true, video: false }.
+  ses.setDisplayMediaRequestHandler(async (req, cb) => {
+    try {
+      const streams = await resolveDisplayMediaRequest(
+        req,
+        () => desktopCapturer.getSources({ types: ['screen'] }),
+        process.platform,
+      );
+      cb(streams);
+    } catch (e) {
+      logLine(`displayMedia handler error: ${(e as Error).message}`);
+      try { cb({}); } catch { /* callback already settled */ }
+    }
   });
 
   asr.setStatusListener((s) => send('asr:status', s));
@@ -119,9 +133,7 @@ ipcMain.handle('mt:setTarget', async (_e, to: string, accepted?: boolean) => {
 ipcMain.handle('sys:screenAccess', () => (process.platform === 'darwin' ? systemPreferences.getMediaAccessStatus('screen') : 'granted'));
 ipcMain.handle('sys:openScreenSettings', () => shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'));
 // Capture problems are appended here so field issues can be diagnosed (no audio or text is logged).
-ipcMain.on('log', (_e, line: string) => {
-  fsp.appendFile(path.join(app.getPath('userData'), 'koetori.log'), `${new Date().toISOString()} ${String(line).slice(0, 500)}\n`).catch(() => {});
-});
+ipcMain.on('log', (_e, line: string) => logLine(line));
 ipcMain.handle('win:pin', () => {
   if (!win) return false;
   win.setAlwaysOnTop(!win.isAlwaysOnTop(), 'floating');
