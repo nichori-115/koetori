@@ -1,5 +1,5 @@
 import type { RecordingMeta, Settings, AsrStatus, Segment, DlState, MtStatus } from './types.js';
-import { Capture, toPcm16, decodeToMono16k, listMics, mimeFor, SR } from './audio.js';
+import { Capture, type CaptureSource, classifyCaptureError, toPcm16, decodeToMono16k, listMics, mimeFor, SR } from './audio.js';
 import { Segmenter, segmentAll } from './segmenter.js';
 
 const api = window.api;
@@ -62,7 +62,7 @@ let current: RecordingMeta | null = null;
 let audioUrl: string | null = null;
 const jobs = new Map<string, { done: number; total: number; label: string }>();
 
-// Live captions run continuously from the chosen source (speaker output OR mic input).
+// Live captions run continuously from the chosen source (system audio, mic, or both).
 // Recording is a separate layer on top: it saves the same audio + transcript to the library.
 interface Caption { at: number; text: string; tr?: string; pending?: boolean }
 interface RecState { meta: RecordingMeta; startSample: number; samples: number; pending: number; failed: string | null; liveOk: boolean }
@@ -80,7 +80,7 @@ let partialLen = 0;
 let rec: RecState | null = null;
 
 const asrReady = () => asr.state !== 'no-model';
-const srcName = () => (settings.source === 'mic' ? 'マイク' : 'スピーカー');
+const srcName = () => (settings.source === 'mic' ? 'マイク' : settings.source === 'mix' ? 'マイク+PC音声' : 'PC音声');
 
 // ---------------- status bar ----------------
 function renderStatus() {
@@ -127,7 +127,21 @@ function renderLive() {
   caps.replaceChildren(...captions.map((c, i) => line(c, (c.pending ? ' settling' : '') + (i === last ? ' latest' : ''))));
   if (partial) caps.append(line({ at: partial.at, text: partial.text }, ' partial latest'));
   if (atBottom) caps.scrollTop = caps.scrollHeight;
-  renderEmpty(captions.length > 0 || !!partial);
+  const hasContent = captions.length > 0 || !!partial;
+  renderCapError(hasContent);
+  renderEmpty(hasContent);
+}
+
+function renderCapError(hasContent: boolean) {
+  const box = $('#cap-err');
+  if (!hasContent || !listener.error) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  box.replaceChildren(
+    h('span', {}, `${srcName()}の音声を取得できません: ${listener.error}`),
+    listener.needsPermission
+      ? h('button', { class: 'btn', onclick: () => api.openScreenSettings() }, 'システム設定を開く')
+      : h('button', { class: 'btn', onclick: () => { listener.userPaused = false; listener.retries = 0; startListening(); } }, '再試行'),
+  );
 }
 
 function renderEmpty(hasContent: boolean) {
@@ -163,7 +177,11 @@ function renderEmpty(hasContent: boolean) {
   } else {
     icon.replaceChildren(svg(ICON.caption));
     text.textContent = `${srcName()}の音声を待っています。`;
-    extra.append(h('div', { class: 'sub' }, `字幕は保存されません。残したいときは「録音開始」 · ${api.platform === 'darwin' ? '⌘⌥R' : 'Ctrl+Alt+R'}`));
+    const shortcut = api.platform === 'darwin' ? '⌘⌥R' : 'Ctrl+Alt+R';
+    const hint = settings.source === 'mic'
+      ? `字幕は保存されません。残したいときは「録音開始」 · ${shortcut}`
+      : `PC で再生中の音声（動画・会議など）を自動で文字起こしします。残したいときは「録音開始」 · ${shortcut}`;
+    extra.append(h('div', { class: 'sub' }, hint));
   }
 }
 
@@ -204,15 +222,20 @@ async function startListening(): Promise<boolean> {
   listener.starting = true; listener.error = ''; listener.needsPermission = false;
   clearTimeout(listener.retryTimer);
   renderStatus();
-  const src = settings.source === 'mic' ? 'mic' : 'system';
+  const src = settings.source;
+  const usesSystem = src === 'system' || src === 'mix';
   try {
-    if (src === 'system' && (await api.screenAccess()) === 'denied') {
-      listener.needsPermission = true;
-      throw new Error('macOS の「画面とシステムオーディオの収録」で Koetori を許可してください（許可した後はアプリの再起動が必要です）');
+    if (usesSystem && api.platform === 'darwin') {
+      const access = await api.screenAccess();
+      if (access === 'denied' || access === 'restricted') {
+        const permErr = new Error('macOS の「画面とシステムオーディオの収録」で Koetori を許可してください（許可した後はアプリの再起動が必要です）');
+        permErr.name = 'NotAllowedError';
+        throw permErr;
+      }
     }
     const cap = new Capture(onPcm);
     cap.onEnded = () => onCaptureEnded(cap);
-    await cap.start(src, settings.micDeviceId);
+    await cap.start(src, settings.micDeviceId, api.platform);
     listener.cap = cap;
     listener.running = true;
     listener.retries = 0;
@@ -221,15 +244,13 @@ async function startListening(): Promise<boolean> {
     listener.timer = window.setInterval(tick, 100);
     return true;
   } catch (e) {
-    const err = e as Error;
-    listener.error = err.message || String(e);
-    if (err.name === 'NotAllowedError' && src === 'system' && api.platform === 'darwin') {
-      listener.needsPermission = true;
-      listener.error = 'macOS の「画面とシステムオーディオの収録」で Koetori を許可してください（許可した後はアプリの再起動が必要です）';
-    }
-    api.log(`capture start failed (${src}): ${err.name}: ${err.message}`);
-    // Transient failures (device busy, OS hiccup) recover on their own; permission problems need the user.
-    if (!listener.needsPermission && !listener.userPaused && listener.retries < 5) {
+    const raw = e as Error;
+    const info = classifyCaptureError(e, src === 'mic' ? 'mic' : 'system', api.platform);
+    listener.needsPermission = info.needsPermission;
+    listener.error = info.message;
+    api.log(`capture start failed (${src}/${info.code}): ${raw.name}: ${raw.message}`);
+    // Transient failures (device busy, OS hiccup) recover on their own; permission/config errors need the user.
+    if (info.retryable && !listener.needsPermission && !listener.userPaused && listener.retries < 5) {
       listener.retries++;
       listener.retryTimer = window.setTimeout(() => { if (!listener.running && !listener.userPaused) startListening(); }, 3000 * listener.retries);
     }
@@ -302,7 +323,7 @@ async function startRecording() {
   btn.setAttribute('disabled', '');
   try {
     if (!listener.running) { listener.userPaused = false; if (!(await startListening())) { toast('音声を取得できないため録音できません', 5000); return; } }
-    const meta = await api.begin(settings.source === 'mic' ? 'mic' : 'system');
+    const meta = await api.begin(settings.source);
     // No flush here: the utterance in progress joins the recording instead of being cut in half.
     rec = { meta, startSample: listener.sample, samples: 0, pending: 0, failed: null, liveOk: asrReady() };
     btn.classList.add('on');
@@ -566,6 +587,9 @@ async function openSettings() {
   micSel.replaceChildren(h('option', { value: '' }, '既定のマイク'));
   try { for (const d of await listMics()) if (d.deviceId !== 'default') micSel.append(h('option', { value: d.deviceId }, d.label || 'マイク')); } catch { /* */ }
   micSel.value = settings.micDeviceId;
+  $('#s-audio-note').textContent = api.platform === 'darwin'
+    ? 'macOS で「PC音声」「両方」を使うには「画面とシステムオーディオの収録」の許可が必要です（macOS 13 以降）。'
+    : '「PC音声」は Windows の既定の再生デバイスから直接取り込みます（仮想オーディオケーブル不要）。';
   renderSettingsStatus();
   ($('#settings') as HTMLDialogElement).showModal();
   api.asrDevices().then((d) => ($('#devices').textContent = d.join('\n')));
@@ -575,7 +599,10 @@ function bindSettings() {
   const save = async (p: Partial<Settings>) => { settings = await api.setSettings(p); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); };
   $('#s-backend').addEventListener('change', (e) => save({ backend: (e.target as HTMLSelectElement).value as Settings['backend'] }));
   $('#s-threads').addEventListener('change', (e) => save({ threads: Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0) }));
-  $('#s-mic').addEventListener('change', async (e) => { await save({ micDeviceId: (e.target as HTMLSelectElement).value }); if (settings.source === 'mic' && listener.running) { await stopListening(); await startListening(); } });
+  $('#s-mic').addEventListener('change', async (e) => {
+    await save({ micDeviceId: (e.target as HTMLSelectElement).value });
+    if ((settings.source === 'mic' || settings.source === 'mix') && listener.running) { await stopListening(); await startListening(); }
+  });
   $('#m-pick').addEventListener('click', async () => { if (await api.pickModel()) { settings = await api.getSettings(); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); } });
   $('#m-dir').addEventListener('click', () => api.openModelsDir());
   $('#m-dl').addEventListener('click', () => api.dlStart('asr'));
@@ -583,21 +610,26 @@ function bindSettings() {
 
 // ---------------- top bar ----------------
 function renderBar() {
-  const sys = settings.source !== 'mic';
-  $('#src-sys').classList.toggle('on', sys);
-  $('#src-mic').classList.toggle('on', !sys);
+  $('#src-sys').classList.toggle('on', settings.source === 'system');
+  $('#src-mic').classList.toggle('on', settings.source === 'mic');
+  $('#src-mix').classList.toggle('on', settings.source === 'mix');
   ($('#lang') as HTMLSelectElement).value = settings.language;
   ($('#tr') as HTMLSelectElement).value = settings.translateTo;
   $('#tr').parentElement!.classList.toggle('active', settings.translateTo !== 'off');
 }
 
-/** Speaker output and mic input are exclusive: pick one. Switching restarts capture (recording continues). */
-async function setSource(src: 'system' | 'mic') {
-  if ((settings.source === 'mic' ? 'mic' : 'system') === src) return;
+/** Switch live audio source (system output / mic / mic + system). Restarts capture while keeping any active recording open. */
+async function setSource(src: CaptureSource) {
+  if (settings.source === src) return;
   settings = await api.setSettings({ source: src });
   renderBar();
-  if (listener.running || rec) { await stopListening(); await startListening(); }
-  else renderLive();
+  if (listener.running || rec || (!listener.userPaused && asrReady())) {
+    await stopListening();
+    listener.retries = 0;
+    await startListening();
+  } else {
+    renderLive();
+  }
 }
 
 async function setTranslate(to: string) {
@@ -616,6 +648,7 @@ async function boot() {
 
   $('#src-sys').addEventListener('click', () => setSource('system'));
   $('#src-mic').addEventListener('click', () => setSource('mic'));
+  $('#src-mix').addEventListener('click', () => setSource('mix'));
   $('#lang').addEventListener('change', async (e) => { settings = await api.setSettings({ language: (e.target as HTMLSelectElement).value }); });
   $('#tr').addEventListener('change', (e) => setTranslate((e.target as HTMLSelectElement).value));
   $('#rec').addEventListener('click', toggleRecording);
