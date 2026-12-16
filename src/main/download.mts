@@ -30,6 +30,15 @@ function set(kind: store.ModelKind, patch: Partial<DlState>) {
 
 export function cancel(kind: store.ModelKind) { aborts.get(kind)?.abort(); }
 
+/** Cancel a running download and wait until it has let go, so the next download() starts afresh. */
+export async function stop(kind: store.ModelKind): Promise<void> {
+  const p = running.get(kind);
+  if (!p) return;
+  aborts.get(kind)?.abort();
+  await p.catch(() => {});
+  set(kind, { state: 'idle', error: undefined, got: 0, total: 0, bytesPerSec: 0 });
+}
+
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((res, rej) => {
   const t = setTimeout(res, ms);
   signal.addEventListener('abort', () => { clearTimeout(t); rej(new Error('キャンセルしました')); }, { once: true });

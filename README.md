@@ -35,11 +35,13 @@ Offline speech-to-text and live captions for the desktop. Speech recognition and
 
 | モデル | サイズ | いつ |
 |---|---|---|
-| Cohere Transcribe 2 Q5_K_M | 約 1.7 GB | 初回起動時 |
+| Cohere Transcribe 2 Q5_K_M | 約 1.7 GB | 初回起動時（既定） |
+| Cohere Transcribe 2 Nano Q5_K_M | 約 390 MB | 設定で「軽量 nano」を選んだとき |
 | Hy-MT3 1.8B Q4_K_M | 約 1.1 GB | 翻訳を初めて有効にしたとき |
 
 - 中断しても続きから再開する
 - 旧モデル（Cohere Transcribe 03-2026）を使っていた場合は、起動時に新しいモデルを裏で取得し、取得が終わると自動で切り替えて旧モデルのファイルを削除する。取得中も旧モデルで字幕・録音を続けられる。設定で手動選択したモデルと、exe の隣の `models` フォルダに置いたモデルは削除しない
+- 設定の「音声認識モデル」で標準と軽量 nano を切り替えられる。nano は約4倍速くダウンロードも約4分の1だが、日本語の誤り率は標準より高い（FLEURS の CER で標準 3.14%、nano 4.57%、旧モデル 5.13%）。スペックの低い PC や、長い録音の後処理を早く終えたいとき向け。切り替えると選んだ方を裏で取得し、終わると自動で入れ替えて使わない方のファイルを削除する（削除の対象は上と同じく、アプリが自分でダウンロードしたものだけ）
 - OS のプロキシ設定（PAC 含む）に従う
 - ダウンロード中も録音はできる。文字起こしはモデルの準備ができてから行う
 
@@ -71,13 +73,15 @@ macOS（Apple Silicon）でも開発用に動くが、配布はしていない�
 ```json
 {
   "modelPath": "",
+  "asrModel": "standard",
   "modelDownloadUrl": "http://intranet.example/koetori/cohere-transcribe-2.0-Q5_K_M.gguf",
+  "nanoModelDownloadUrl": "http://intranet.example/koetori/cohere-transcribe-2.0-nano-Q5_K_M.gguf",
   "translateModelDownloadUrl": "http://intranet.example/koetori/Hy-MT3-1.8B-Q4_K_M.gguf",
   "language": "ja"
 }
 ```
 
-外部に出られない環境では、モデルを社内サーバーに置いて `modelDownloadUrl` / `translateModelDownloadUrl` を向けるか、GGUF を `%APPDATA%\Koetori\models\` に置く。
+外部に出られない環境では、モデルを社内サーバーに置いて `modelDownloadUrl` / `nanoModelDownloadUrl` / `translateModelDownloadUrl` を向けるか、GGUF を `%APPDATA%\Koetori\models\` に置く。
 
 ## プライバシー
 

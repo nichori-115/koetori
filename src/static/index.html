@@ -110,6 +110,13 @@
       <h2>設定</h2>
 
       <h3>音声認識モデル（Cohere Transcribe）</h3>
+      <label class="field">モデル
+        <select id="s-asr-model">
+          <option value="standard">標準（精度重視・約 1.7GB）</option>
+          <option value="nano">軽量 nano（約4倍速い・約 390MB）</option>
+        </select>
+        <small>切り替えると取得して自動で入れ替え、使わない方は削除</small>
+      </label>
       <div id="m-status" class="mstatus"></div>
       <div class="row wrap">
         <button type="button" id="m-pick">ファイルを選択…</button>

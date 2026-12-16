@@ -106,14 +106,14 @@ function renderStatus() {
   else if (listener.starting) set('warn', '起動中…');
   else if (listener.running) {
     // While a newer model downloads in the background, captions keep running on the current one.
-    const upgrading = d.state === 'downloading' ? ` · 新しい音声認識モデルを取得中 ${pct(d)}%` : '';
+    const upgrading = d.state === 'downloading' ? ` · 音声認識モデルを取得中 ${pct(d)}%` : '';
     const job = [...jobs.values()][0];
     set('ok', (job ? `実行中 · ${job.label} ${job.done}/${job.total}` : '実行中') + upgrading, ['一時停止', pauseListening]);
   }
   else set('', '一時停止中', ['再開', () => { listener.userPaused = false; startListening(); }]);
 
   const parts: string[] = [];
-  if (asr.state === 'ready') parts.push(`Cohere Transcribe · ${asr.backend ?? ''}`);
+  if (asr.state === 'ready') parts.push(`Cohere Transcribe${/nano/i.test(asr.modelPath ?? '') ? ' Nano' : ''} · ${asr.backend ?? ''}`);
   if (settings?.translateTo !== 'off' && mt.state === 'ready') parts.push(`Hy-MT3 翻訳 · ${mt.gpu ?? ''}`);
   right.textContent = parts.join('   ');
 }
@@ -163,7 +163,7 @@ function renderEmpty(hasContent: boolean) {
     extra.append(
       h('div', { class: 'bigbar' }, h('i', { style: `width:${pct(d)}%` })),
       h('div', { class: 'num' }, d.total ? `${gb(d.got)} / ${gb(d.total)} GB · ${(d.bytesPerSec / 1e6).toFixed(1)} MB/s` : '接続しています…'),
-      h('div', { class: 'sub' }, '初回だけ・約 1.7GB。終わると自動で字幕が始まります。録音は今すぐでもできます（文字起こしは後で自動）。'));
+      h('div', { class: 'sub' }, `初回だけ・約 ${settings?.asrModel === 'nano' ? '390MB' : '1.7GB'}。終わると自動で字幕が始まります。録音は今すぐでもできます（文字起こしは後で自動）。`));
   } else if (!asrReady()) {
     icon.replaceChildren(svg(ICON.warn));
     text.textContent = '音声認識モデルを取得できませんでした';
@@ -618,7 +618,7 @@ function renderSettingsStatus() {
     ms.textContent = asr.state === 'no-model'
       ? (d.state === 'downloading' ? `ダウンロード中 ${pct(d)}%（${gb(d.got)} / ${gb(d.total)} GB）` : 'モデルがありません')
       : `${asr.modelPath}\n状態: ${asr.state}${asr.device ? ` / ${asr.device}` : ''}${asr.error ? `\n${asr.error}` : ''}`
-        + (d.state === 'downloading' ? `\n新しいモデルをダウンロード中 ${pct(d)}%（終わると自動で切り替え、古いモデルは削除）` : '');
+        + (d.state === 'downloading' ? `\n${settings.asrModel === 'nano' ? '軽量 nano' : '標準'}モデルをダウンロード中 ${pct(d)}%（終わると自動で切り替え、使わないモデルは削除）` : '');
   }
   const ts = document.getElementById('t-status');
   if (ts) {
@@ -809,6 +809,7 @@ async function stopInputTest(opts: { overrideMsg?: string; overrideDot?: string;
 
 async function openSettings() {
   ($('#s-backend') as HTMLSelectElement).value = settings.backend;
+  ($('#s-asr-model') as HTMLSelectElement).value = settings.asrModel;
   ($('#s-threads') as HTMLInputElement).value = String(settings.threads);
   await refreshMicList();
   ($('#s-mic-ns') as HTMLInputElement).checked = settings.micNoiseSuppression;
@@ -828,6 +829,7 @@ async function openSettings() {
 
 function bindSettings() {
   const save = async (p: Partial<Settings>) => { settings = await api.setSettings(p); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); };
+  $('#s-asr-model').addEventListener('change', (e) => save({ asrModel: (e.target as HTMLSelectElement).value as Settings['asrModel'] }));
   $('#s-backend').addEventListener('change', (e) => save({ backend: (e.target as HTMLSelectElement).value as Settings['backend'] }));
   $('#s-threads').addEventListener('change', (e) => save({ threads: Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0) }));
   // A mic setting only takes effect when capture restarts: restart whichever mic capture is running.
