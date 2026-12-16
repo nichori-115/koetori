@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import * as store from './store.mjs';
+import { fileNameOfUrl } from './models.mjs';
 
 export interface DlState {
   kind: store.ModelKind;
@@ -42,7 +43,7 @@ export function download(kind: store.ModelKind): Promise<string> {
   aborts.set(kind, ac);
   const p = (async () => {
     const url = store.modelDownloadUrl(kind);
-    const name = decodeURIComponent(new URL(url).pathname.split('/').pop() || `${kind}.gguf`);
+    const name = fileNameOfUrl(url, `${kind}.gguf`);
     await fsp.mkdir(store.modelsDir(), { recursive: true });
     const dest = path.join(store.modelsDir(), name);
     let lastErr: Error | null = null;

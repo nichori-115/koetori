@@ -8,6 +8,7 @@ import {
   acquireSystemStream,
   classifyCaptureError,
   encodeWav,
+  micConstraints,
   toPcm16,
 } from '../dist/renderer/audio.js';
 
@@ -303,4 +304,25 @@ test('TestAudioBuffer caps retained samples to maxSamples', () => {
 
   buf2.clear();
   assert.equal(buf2.length, 0);
+});
+
+test('micConstraints keeps Chromium processing on by default', () => {
+  assert.deepEqual(micConstraints('mic', ''), {
+    deviceId: undefined, echoCancellation: false, noiseSuppression: true, autoGainControl: true, channelCount: 1,
+  });
+});
+
+test('micConstraints applies the noise suppression and AGC settings', () => {
+  const c = micConstraints('mic', 'dev1', { noiseSuppression: false, autoGainControl: false });
+  assert.deepEqual(c.deviceId, { exact: 'dev1' });
+  assert.equal(c.noiseSuppression, false);
+  assert.equal(c.autoGainControl, false);
+  assert.equal(c.echoCancellation, false);
+});
+
+test('micConstraints keeps echo cancellation for "both" regardless of the settings', () => {
+  const c = micConstraints('mix', '', { noiseSuppression: false, autoGainControl: true });
+  assert.equal(c.echoCancellation, true);
+  assert.equal(c.noiseSuppression, false);
+  assert.equal(c.autoGainControl, true);
 });

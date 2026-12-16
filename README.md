@@ -4,7 +4,7 @@ PC の中だけで動く、音声文字起こし・ライブ字幕アプリ。�
 
 Offline speech-to-text and live captions for the desktop. Speech recognition and translation run entirely on your PC; no audio leaves the machine.
 
-- 音声認識: [Cohere Transcribe 03-2026](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026)（GGUF, Apache-2.0）を [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) で実行
+- 音声認識: [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0)（GGUF, Apache-2.0）を [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) で実行
 - 同時翻訳: [Tencent Hy-MT3 1.8B](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF)（Apache-2.0）を [node-llama-cpp](https://github.com/withcatai/node-llama-cpp) で実行
 - UI: Electron + TypeScript
 
@@ -35,10 +35,11 @@ Offline speech-to-text and live captions for the desktop. Speech recognition and
 
 | モデル | サイズ | いつ |
 |---|---|---|
-| Cohere Transcribe 03-2026 Q5_K_M | 約 1.8 GB | 初回起動時 |
+| Cohere Transcribe 2 Q5_K_M | 約 1.7 GB | 初回起動時 |
 | Hy-MT3 1.8B Q4_K_M | 約 1.1 GB | 翻訳を初めて有効にしたとき |
 
 - 中断しても続きから再開する
+- 旧モデル（Cohere Transcribe 03-2026）を使っていた場合は、起動時に新しいモデルを裏で取得し、取得が終わると自動で切り替えて旧モデルのファイルを削除する。取得中も旧モデルで字幕・録音を続けられる。設定で手動選択したモデルと、exe の隣の `models` フォルダに置いたモデルは削除しない
 - OS のプロキシ設定（PAC 含む）に従う
 - ダウンロード中も録音はできる。文字起こしはモデルの準備ができてから行う
 
@@ -70,7 +71,7 @@ macOS（Apple Silicon）でも開発用に動くが、配布はしていない�
 ```json
 {
   "modelPath": "",
-  "modelDownloadUrl": "http://intranet.example/koetori/cohere-transcribe-03-2026-Q5_K_M.gguf",
+  "modelDownloadUrl": "http://intranet.example/koetori/cohere-transcribe-2.0-Q5_K_M.gguf",
   "translateModelDownloadUrl": "http://intranet.example/koetori/Hy-MT3-1.8B-Q4_K_M.gguf",
   "language": "ja"
 }
@@ -85,11 +86,11 @@ macOS（Apple Silicon）でも開発用に動くが、配布はしていない�
 
 ## 制約
 
-Cohere Transcribe 03-2026 の仕様による:
+Cohere Transcribe 2 の仕様による:
 
-- 言語は事前に 1 つ選ぶ（自動判定なし）。対応: ja, en, zh, ko, fr, de, es, it, pt, nl, pl, el, vi, ar
+- 言語は事前に 1 つ選ぶ（モデルには自動判定もあるが、アプリでは使っていない）。対応: ja, en, zh, ko, fr, de, es, it, pt, nl, pl, el, vi, ar
 - 話者分離なし
-- 単語単位のタイムスタンプなし（無音区切りの区間ごとに時刻を付けている）
+- 単語単位のタイムスタンプは使っていない（モデルは対応しているが、無音区切りの区間ごとに時刻を付けている）
 
 ## 開発
 
@@ -110,4 +111,4 @@ npm run dist:win
 
 アプリ本体: MIT
 
-使用しているもの: transcribe.cpp (MIT) / llama.cpp・node-llama-cpp (MIT) / ggml (MIT) / Cohere Transcribe 03-2026 (Apache-2.0) / Tencent Hy-MT3 1.8B (Apache-2.0)。Cohere の元モデルは Hugging Face 上で利用規約への同意が必要な gated リポジトリなので、組織で使う場合は規約を確認すること。
+使用しているもの: transcribe.cpp (MIT) / llama.cpp・node-llama-cpp (MIT) / ggml (MIT) / Cohere Transcribe 2 (Apache-2.0) / Tencent Hy-MT3 1.8B (Apache-2.0)。Cohere の元モデルは Hugging Face 上で利用規約への同意が必要な gated リポジトリなので、組織で使う場合は規約を確認すること。

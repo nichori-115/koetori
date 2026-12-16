@@ -81,6 +81,7 @@ let rec: RecState | null = null;
 
 const asrReady = () => asr.state !== 'no-model';
 const srcName = () => (settings.source === 'mic' ? 'マイク' : settings.source === 'mix' ? 'マイク+PC音声' : 'PC音声');
+const micProcessing = () => ({ noiseSuppression: settings.micNoiseSuppression, autoGainControl: settings.micAutoGain });
 
 // ---------------- status bar ----------------
 function renderStatus() {
@@ -94,8 +95,8 @@ function renderStatus() {
   };
   const d = dls.asr;
   if (rec) set('rec', `録音中 ${fmtTime(rec.samples / SR)}`);
-  else if (d.state === 'downloading') set('warn', `音声認識モデルを準備中 ${pct(d)}%`);
-  else if (d.state === 'retrying') set('warn', `接続を再試行しています（${d.attempt}回目）…`);
+  else if (d.state === 'downloading' && !asrReady()) set('warn', `音声認識モデルを準備中 ${pct(d)}%`);
+  else if (d.state === 'retrying' && !asrReady()) set('warn', `接続を再試行しています（${d.attempt}回目）…`);
   else if (d.state === 'error' && !asrReady()) set('err', `モデルの取得に失敗: ${d.error ?? ''}`, ['再試行', () => api.dlStart('asr')]);
   else if (asr.state === 'no-model') set('err', '音声認識モデルがありません', ['ダウンロード', () => api.dlStart('asr')]);
   else if (asr.state === 'loading') set('warn', 'モデルを読み込み中…');
@@ -103,7 +104,12 @@ function renderStatus() {
   else if (listener.needsPermission) set('err', 'スピーカー音声の収録が許可されていません', ['設定を開く', () => api.openScreenSettings()]);
   else if (listener.error) set('err', `${srcName()}の音声を取得できません`, ['再試行', () => { listener.userPaused = false; listener.retries = 0; startListening(); }]);
   else if (listener.starting) set('warn', '起動中…');
-  else if (listener.running) set('ok', jobs.size ? `実行中 · ${[...jobs.values()][0].label} ${[...jobs.values()][0].done}/${[...jobs.values()][0].total}` : '実行中', ['一時停止', pauseListening]);
+  else if (listener.running) {
+    // While a newer model downloads in the background, captions keep running on the current one.
+    const upgrading = d.state === 'downloading' ? ` · 新しい音声認識モデルを取得中 ${pct(d)}%` : '';
+    const job = [...jobs.values()][0];
+    set('ok', (job ? `実行中 · ${job.label} ${job.done}/${job.total}` : '実行中') + upgrading, ['一時停止', pauseListening]);
+  }
   else set('', '一時停止中', ['再開', () => { listener.userPaused = false; startListening(); }]);
 
   const parts: string[] = [];
@@ -157,7 +163,7 @@ function renderEmpty(hasContent: boolean) {
     extra.append(
       h('div', { class: 'bigbar' }, h('i', { style: `width:${pct(d)}%` })),
       h('div', { class: 'num' }, d.total ? `${gb(d.got)} / ${gb(d.total)} GB · ${(d.bytesPerSec / 1e6).toFixed(1)} MB/s` : '接続しています…'),
-      h('div', { class: 'sub' }, '初回だけ・約 1.8GB。終わると自動で字幕が始まります。録音は今すぐでもできます（文字起こしは後で自動）。'));
+      h('div', { class: 'sub' }, '初回だけ・約 1.7GB。終わると自動で字幕が始まります。録音は今すぐでもできます（文字起こしは後で自動）。'));
   } else if (!asrReady()) {
     icon.replaceChildren(svg(ICON.warn));
     text.textContent = '音声認識モデルを取得できませんでした';
@@ -235,7 +241,7 @@ async function startListening(): Promise<boolean> {
     }
     const cap = new Capture(onPcm);
     cap.onEnded = () => onCaptureEnded(cap);
-    await cap.start(src, settings.micDeviceId, api.platform);
+    await cap.start(src, settings.micDeviceId, api.platform, micProcessing());
     listener.cap = cap;
     listener.running = true;
     listener.retries = 0;
@@ -351,6 +357,8 @@ async function stopRecording() {
       await api.setStatus(id, 'transcribing');
       while (r.pending > 0) await new Promise((res) => setTimeout(res, 150));
       await api.setStatus(id, r.failed ? 'error' : 'done', r.failed ?? undefined);
+      // Live captions are cut short for speed; redo the whole recording with longer segments.
+      if (!r.failed) void refineRecording(id);
     } else if (asrReady()) {
       transcribeRecording(id);
     }
@@ -389,6 +397,47 @@ function transcribeRecording(id: string): Promise<void> {
       jobs.delete(id);
       await refreshDetail(id);
       await refreshList();
+      renderStatus();
+    }
+  });
+  offlineChain = run.catch(() => {});
+  return run;
+}
+
+/**
+ * Second pass over a finished live recording, with the long offline segments (more context per clip).
+ * The live transcript stays visible and in place until the refined one is complete, and is kept as-is
+ * if the pass fails, finds nothing, or the user edited the text in the meantime.
+ */
+function refineRecording(id: string): Promise<void> {
+  if (jobs.has(id)) return Promise.resolve();
+  jobs.set(id, { done: 0, total: 0, label: '精度を上げています' });
+  renderStatus();
+  const run = offlineChain.then(async () => {
+    try {
+      const before = (await api.get(id)).segments.map((s) => s.text);
+      const lang = settings.language;
+      const pcm = await decodeToMono16k(await api.readAudio(id));
+      const segs = segmentAll(pcm);
+      const job = jobs.get(id)!;
+      job.total = segs.length;
+      const out: Segment[] = [];
+      for (const s of segs) {
+        const seg = await api.transcribeSegment('', s.start, s.end, s.pcm, lang);  // '' = do not store yet
+        if (seg) out.push(seg);
+        job.done++;
+        renderStatus();
+        renderList();
+      }
+      if (!out.length) return;
+      const { replaced } = await api.replaceSegments(id, before, out);
+      if (!replaced) api.log(`refine skipped (${id}): transcript was edited during the pass`);
+    } catch (e) {
+      api.log(`refine failed (${id}): ${(e as Error).message}`);
+    } finally {
+      jobs.delete(id);
+      await refreshDetail(id).catch(() => {});
+      await refreshList().catch(() => {});
       renderStatus();
     }
   });
@@ -568,7 +617,8 @@ function renderSettingsStatus() {
     const d = dls.asr;
     ms.textContent = asr.state === 'no-model'
       ? (d.state === 'downloading' ? `ダウンロード中 ${pct(d)}%（${gb(d.got)} / ${gb(d.total)} GB）` : 'モデルがありません')
-      : `${asr.modelPath}\n状態: ${asr.state}${asr.device ? ` / ${asr.device}` : ''}${asr.error ? `\n${asr.error}` : ''}`;
+      : `${asr.modelPath}\n状態: ${asr.state}${asr.device ? ` / ${asr.device}` : ''}${asr.error ? `\n${asr.error}` : ''}`
+        + (d.state === 'downloading' ? `\n新しいモデルをダウンロード中 ${pct(d)}%（終わると自動で切り替え、古いモデルは削除）` : '');
   }
   const ts = document.getElementById('t-status');
   if (ts) {
@@ -691,7 +741,7 @@ async function startInputTest() {
     cap.onEnded = () => {
       if (inputTest.cap === cap) void stopInputTest({ overrideMsg: '音声入力が途中で終了しました。', overrideDot: 'err' });
     };
-    await cap.start(src, settings.micDeviceId, api.platform);
+    await cap.start(src, settings.micDeviceId, api.platform, micProcessing());
     if (inputTest.runId !== runId) {
       await cap.stop();
       return;
@@ -761,6 +811,8 @@ async function openSettings() {
   ($('#s-backend') as HTMLSelectElement).value = settings.backend;
   ($('#s-threads') as HTMLInputElement).value = String(settings.threads);
   await refreshMicList();
+  ($('#s-mic-ns') as HTMLInputElement).checked = settings.micNoiseSuppression;
+  ($('#s-mic-agc') as HTMLInputElement).checked = settings.micAutoGain;
   $('#s-audio-note').textContent = api.platform === 'darwin'
     ? 'macOS で「PC音声」「両方」を使うには「画面とシステムオーディオの収録」の許可が必要です（macOS 13 以降）。'
     : '「PC音声」は Windows の既定の再生デバイスから直接取り込みます（仮想オーディオケーブル不要）。';
@@ -778,8 +830,9 @@ function bindSettings() {
   const save = async (p: Partial<Settings>) => { settings = await api.setSettings(p); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); };
   $('#s-backend').addEventListener('change', (e) => save({ backend: (e.target as HTMLSelectElement).value as Settings['backend'] }));
   $('#s-threads').addEventListener('change', (e) => save({ threads: Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0) }));
-  $('#s-mic').addEventListener('change', async (e) => {
-    await save({ micDeviceId: (e.target as HTMLSelectElement).value });
+  // A mic setting only takes effect when capture restarts: restart whichever mic capture is running.
+  const saveMic = async (p: Partial<Settings>) => {
+    await save(p);
     if (inputTest.running && (inputTest.source === 'mic' || inputTest.source === 'mix')) {
       await stopInputTest({ keepPaused: true });
       await startInputTest();
@@ -787,7 +840,10 @@ function bindSettings() {
       await stopListening();
       await startListening();
     }
-  });
+  };
+  $('#s-mic').addEventListener('change', (e) => saveMic({ micDeviceId: (e.target as HTMLSelectElement).value }));
+  $('#s-mic-ns').addEventListener('change', (e) => saveMic({ micNoiseSuppression: (e.target as HTMLInputElement).checked }));
+  $('#s-mic-agc').addEventListener('change', (e) => saveMic({ micAutoGain: (e.target as HTMLInputElement).checked }));
   $('#t-source').addEventListener('change', async (e) => {
     inputTest.source = (e.target as HTMLSelectElement).value as CaptureSource;
     renderInputTest();

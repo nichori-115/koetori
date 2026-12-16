@@ -6,6 +6,7 @@ import * as store from './store.mjs';
 import * as asr from './asr.mjs';
 import * as mt from './translate.mjs';
 import * as dl from './download.mjs';
+import { isObsoleteAsrModel, needsAsrUpgrade } from './models.mjs';
 import { isAllowedPermissionCheck, isAllowedPermissionRequest, resolveDisplayMediaRequest } from './media-permissions.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -107,11 +108,25 @@ ipcMain.handle('asr:openModelsDir', async () => {
   await shell.openPath(store.modelsDir());
 });
 
-/** First-run setup without any clicks: fetch whatever model is missing. */
+/** A newly downloaded ASR model takes over: swap it in between jobs, then delete the obsolete one. */
+async function onAsrModelDownloaded() {
+  await asr.unloadWhenIdle();
+  const removed = await store.pruneObsoleteAsrModels([store.loadSettings().modelPath]);
+  if (removed.length) logLine(`removed obsolete model: ${removed.join(', ')}`);
+  send('asr:status', asr.getStatus());
+  asr.ensureLoaded().catch(() => {});
+}
+
+/** Setup without any clicks: fetch whatever model is missing, and move off an obsolete ASR model. */
 function ensureModels() {
   const s = store.loadSettings();
-  if (!store.findModel(s, 'asr')) {
-    dl.download('asr').then(() => { asr.unload(); send('asr:status', asr.getStatus()); asr.ensureLoaded().catch(() => {}); }).catch(() => {});
+  const found = store.findModel(s, 'asr');
+  if (!found || needsAsrUpgrade(found, s.modelPath, store.modelDownloadUrl('asr'))) {
+    // On an upgrade the old model keeps working until the new one is complete.
+    dl.download('asr').then(onAsrModelDownloaded).catch(() => {});
+  } else if (!isObsoleteAsrModel(found)) {
+    // An old copy can remain when deleting it failed last time (e.g. the file was still locked).
+    store.pruneObsoleteAsrModels([s.modelPath]).catch(() => {});
   }
   if (s.translateTo !== 'off' && !store.findModel(s, 'mt')) {
     dl.download('mt').then(() => send('mt:status', mt.getStatus())).catch(() => {});
@@ -119,10 +134,7 @@ function ensureModels() {
 }
 ipcMain.handle('dl:state', (_e, kind: store.ModelKind) => dl.getState(kind));
 ipcMain.handle('dl:start', (_e, kind: store.ModelKind) => {
-  dl.download(kind).then(() => {
-    if (kind === 'asr') { asr.unload(); asr.ensureLoaded().catch(() => {}); }
-    send(kind === 'asr' ? 'asr:status' : 'mt:status', kind === 'asr' ? asr.getStatus() : mt.getStatus());
-  }).catch(() => {});
+  dl.download(kind).then(() => (kind === 'asr' ? onAsrModelDownloaded() : send('mt:status', mt.getStatus()))).catch(() => {});
 });
 ipcMain.handle('dl:cancel', (_e, kind: store.ModelKind) => dl.cancel(kind));
 
@@ -180,6 +192,18 @@ ipcMain.handle('rec:translate', async (e, id: string) => {
     e.sender.send('rec:translateProgress', id, i + 1, m.segments.length);
   }
   return store.readMeta(id);
+});
+// Swap in a refined transcript, but only if the stored one is still what the refinement started from:
+// a text the user edited in the meantime is never overwritten.
+ipcMain.handle('rec:replaceSegments', async (_e, id: string, expected: string[], segments: store.Segment[]) => {
+  let replaced = false;
+  const meta = await store.updateMeta(id, (m) => {
+    const now = m.segments.map((s) => s.text);
+    if (now.length !== expected.length || now.some((t, i) => t !== expected[i])) return;
+    m.segments = [...segments].sort((a, b) => a.start - b.start);
+    replaced = true;
+  });
+  return { replaced, meta };
 });
 ipcMain.handle('rec:updateSegment', (_e, id: string, index: number, text: string) =>
   store.updateMeta(id, (m) => { if (m.segments[index]) m.segments[index].text = text; }));

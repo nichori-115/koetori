@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { DEFAULT_ASR_MODEL_URL, isAsrModelFile, obsoleteAsrFiles, pickAsrModel } from './models.mjs';
 
 export type RecStatus = 'recording' | 'pending' | 'transcribing' | 'done' | 'error';
 export interface Segment { start: number; end: number; text: string; tr?: string; trLang?: string }
@@ -27,6 +28,8 @@ export interface Settings {
   threads: number;             // 0 = library default
   liveTranscribe: boolean;
   micDeviceId: string;
+  micNoiseSuppression: boolean; // Chromium noise suppression on the mic (can clip consonants)
+  micAutoGain: boolean;         // Chromium automatic gain control on the mic
   source: 'mic' | 'system' | 'mix';
   translateTo: string;         // 'off' | 'en' | 'ja' | 'zh-hans' | 'zh-hant' | 'ko' ...
   mtModelPath: string;
@@ -35,7 +38,7 @@ export interface Settings {
 
 const DEFAULTS: Settings = {
   modelPath: '', language: 'ja', backend: 'auto', threads: 0,
-  liveTranscribe: true, micDeviceId: '', source: 'system',
+  liveTranscribe: true, micDeviceId: '', micNoiseSuppression: true, micAutoGain: true, source: 'system',
   translateTo: 'off', mtModelPath: '', translateAccepted: false,
 };
 
@@ -61,7 +64,7 @@ export type ModelKind = 'asr' | 'mt';
 export function modelDownloadUrl(kind: ModelKind): string {
   const o = orgConfig();
   return kind === 'asr'
-    ? o.modelDownloadUrl || 'https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf/resolve/main/cohere-transcribe-03-2026-Q5_K_M.gguf'
+    ? o.modelDownloadUrl || DEFAULT_ASR_MODEL_URL
     : o.translateModelDownloadUrl || 'https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf';
 }
 
@@ -92,14 +95,32 @@ export function saveSettings(patch: Partial<Settings>): Settings {
 export function findModel(s: Settings, kind: ModelKind = 'asr'): string | null {
   const explicit = kind === 'asr' ? s.modelPath : s.mtModelPath;
   if (explicit && fs.existsSync(explicit)) return explicit;
-  const re = kind === 'asr' ? /cohere/i : /hy-mt|plamo/i;
-  for (const dir of [path.join(exeDir(), 'models'), modelsDir()]) {
-    try {
-      const f = fs.readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.gguf') && re.test(n)).sort();
-      if (f.length) return path.join(dir, f[0]);
-    } catch { /* missing dir */ }
+  const dirs = [path.join(exeDir(), 'models'), modelsDir()];
+  const list = (dir: string, keep: (n: string) => boolean) => {
+    try { return fs.readdirSync(dir).filter(keep).sort().map((n) => path.join(dir, n)); } catch { return []; /* missing dir */ }
+  };
+  // ASR: a current model anywhere wins over an obsolete one, so a finished upgrade takes over at once.
+  if (kind === 'asr') return pickAsrModel(dirs.flatMap((d) => list(d, isAsrModelFile)));
+  for (const dir of dirs) {
+    const f = list(dir, (n) => n.toLowerCase().endsWith('.gguf') && /hy-mt|plamo/i.test(n));
+    if (f.length) return f[0];
   }
   return null;
+}
+
+/**
+ * Delete the app's own copies of obsolete ASR models (only under userData/models, never a file the user
+ * picked or one IT placed next to the exe). Call it with the model unloaded: Windows cannot delete a
+ * memory-mapped file. A file that is still locked stays and is retried on the next start.
+ */
+export async function pruneObsoleteAsrModels(protect: string[] = []): Promise<string[]> {
+  let names: string[] = [];
+  try { names = await fsp.readdir(modelsDir()); } catch { return []; }
+  const removed: string[] = [];
+  for (const n of obsoleteAsrFiles(names, protect)) {
+    try { await fsp.unlink(path.join(modelsDir(), n)); removed.push(n); } catch { /* locked or gone */ }
+  }
+  return removed;
 }
 
 // ---------- recordings ----------
