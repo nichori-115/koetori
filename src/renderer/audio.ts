@@ -205,6 +205,22 @@ export async function acquireSystemStream(
   return stream;
 }
 
+/** Chromium's mic processing. Noise suppression can clip consonants and word tails, and AGC makes
+ *  the level swing at the start of speech, so both can be turned off for a close, clean mic. */
+export interface MicProcessing { noiseSuppression: boolean; autoGainControl: boolean }
+export const DEFAULT_MIC_PROCESSING: MicProcessing = { noiseSuppression: true, autoGainControl: true };
+
+export function micConstraints(source: CaptureSource, micDeviceId: string, proc: MicProcessing = DEFAULT_MIC_PROCESSING): MediaTrackConstraints {
+  return {
+    deviceId: micDeviceId ? { exact: micDeviceId } : undefined,
+    // Echo cancellation stays tied to "both": it keeps speaker output from being heard twice.
+    echoCancellation: source === 'mix',
+    noiseSuppression: proc.noiseSuppression,
+    autoGainControl: proc.autoGainControl,
+    channelCount: 1,
+  };
+}
+
 export async function listMics(): Promise<MediaDeviceInfo[]> {
   return (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
 }
@@ -222,7 +238,7 @@ export class Capture {
 
   constructor(private onData: (pcm: Float32Array) => void) {}
 
-  async start(source: CaptureSource, micDeviceId: string, platform = 'win32'): Promise<void> {
+  async start(source: CaptureSource, micDeviceId: string, platform = 'win32', micProc: MicProcessing = DEFAULT_MIC_PROCESSING): Promise<void> {
     // The context runs at 16 kHz; Chromium resamples every source for us.
     this.ctx = new AudioContext({ sampleRate: SR, latencyHint: 'interactive' });
     if (this.ctx.state === 'suspended') await this.ctx.resume();
@@ -256,15 +272,7 @@ export class Capture {
         }
         let s: MediaStream;
         try {
-          s = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              deviceId: micDeviceId ? { exact: micDeviceId } : undefined,
-              echoCancellation: source === 'mix',
-              noiseSuppression: true,
-              autoGainControl: true,
-              channelCount: 1,
-            },
-          });
+          s = await navigator.mediaDevices.getUserMedia({ audio: micConstraints(source, micDeviceId, micProc) });
         } catch (e) {
           throw toTypedError(e, 'mic');
         }

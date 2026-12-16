@@ -4,6 +4,7 @@ import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadSettings, findModel } from './store.mjs';
+import { normalizeLevel } from './loudness.mjs';
 
 type Lib = typeof import('transcribe-cpp');
 let lib: Lib | null = null;
@@ -96,6 +97,13 @@ export async function ensureLoaded(): Promise<void> {
   try { await loading; } finally { loading = null; }
 }
 
+/** Unload once the transcription in progress (if any) has finished, so a model swap never cuts one off. */
+export function unloadWhenIdle(): Promise<void> {
+  const job = queue.then(() => unload());
+  queue = job.catch(() => {});
+  return job;
+}
+
 function unloadQuiet() {
   session?.dispose(); session = null;
   model?.dispose(); model = null;
@@ -119,8 +127,10 @@ export function transcribe(pcm: Float32Array, language: string): Promise<string>
     // A short silent lead-in/out keeps the model from dropping words at abrupt clip edges.
     const pad = 4000; // 250 ms
     const input = new Float32Array(pcm.length + pad * 2);
-    input.set(pcm, pad);
-    const r = await session!.run(input, { language, timestamps: 'none', pnc: 'on' });
+    input.set(normalizeLevel(pcm), pad);   // quiet or distant speech is raised to a steady level
+    // Cohere Transcribe 2 always punctuates and has no switch for it (asking logs a warning).
+    const pnc = model!.supports('pnc') ? { pnc: 'on' as const } : {};
+    const r = await session!.run(input, { language, timestamps: 'none', ...pnc });
     return cleanup(r.text);
   }).finally(() => { inflight--; });
   queue = job.catch(() => {});

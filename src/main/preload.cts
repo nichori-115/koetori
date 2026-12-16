@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('api', {
   clearSegments: inv('rec:clearSegments'),
   rename: inv('rec:rename'),
   updateSegment: inv('rec:updateSegment'),
+  replaceSegments: inv('rec:replaceSegments'),
   remove: inv('rec:delete'),
   readAudio: inv('rec:readAudio'),
   importDialog: inv('rec:import'),

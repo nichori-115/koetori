@@ -7,7 +7,8 @@ export interface RecordingMeta {
 }
 export interface Settings {
   modelPath: string; language: string; backend: 'auto' | 'cpu' | 'vulkan' | 'cuda' | 'metal';
-  threads: number; liveTranscribe: boolean; micDeviceId: string; source: 'mic' | 'system' | 'mix';
+  threads: number; liveTranscribe: boolean; micDeviceId: string;
+  micNoiseSuppression: boolean; micAutoGain: boolean; source: 'mic' | 'system' | 'mix';
   translateTo: string; mtModelPath: string; translateAccepted: boolean;
 }
 export interface AsrStatus {
@@ -48,6 +49,7 @@ export interface Api {
   clearSegments(id: string, language: string): Promise<RecordingMeta>;
   rename(id: string, title: string): Promise<RecordingMeta>;
   updateSegment(id: string, index: number, text: string): Promise<RecordingMeta>;
+  replaceSegments(id: string, expected: string[], segments: Segment[]): Promise<{ replaced: boolean; meta: RecordingMeta }>;
   remove(id: string): Promise<void>;
   readAudio(id: string): Promise<Uint8Array>;
   importDialog(): Promise<RecordingMeta[]>;

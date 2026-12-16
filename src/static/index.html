@@ -133,6 +133,8 @@
 
       <h3>音声入力・テスト</h3>
       <label class="field">マイク <select id="s-mic"></select></label>
+      <label class="check"><input type="checkbox" id="s-mic-ns"> マイクのノイズ抑制 <small>静かな部屋で口元のマイクならオフの方が聞き取れることがある</small></label>
+      <label class="check"><input type="checkbox" id="s-mic-agc"> マイクの自動音量調整 <small>オフにするときは OS 側でマイクの入力音量を合わせる</small></label>
       <div class="input-test">
         <div class="row wrap">
           <select id="t-source" aria-label="テストする音声ソース">
