@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DEFAULT_ASR_MODEL_URL, isAsrModelFile, obsoleteAsrFiles, pickAsrModel } from './models.mjs';
+import { DEFAULT_ASR_MODEL_URL, NANO_ASR_MODEL_URL, type AsrSize, asrSizesToKeep, isAsrModelFile, pickAsrModel, staleAsrFiles } from './models.mjs';
 
 export type RecStatus = 'recording' | 'pending' | 'transcribing' | 'done' | 'error';
 export interface Segment { start: number; end: number; text: string; tr?: string; trLang?: string }
@@ -23,6 +23,7 @@ export interface RecordingMeta {
 
 export interface Settings {
   modelPath: string;           // '' = auto-detect
+  asrModel: AsrSize;           // which Cohere Transcribe 2 to download and prefer
   language: string;
   backend: 'auto' | 'cpu' | 'vulkan' | 'cuda' | 'metal';
   threads: number;             // 0 = library default
@@ -37,7 +38,7 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  modelPath: '', language: 'ja', backend: 'auto', threads: 0,
+  modelPath: '', asrModel: 'standard', language: 'ja', backend: 'auto', threads: 0,
   liveTranscribe: true, micDeviceId: '', micNoiseSuppression: true, micAutoGain: true, source: 'system',
   translateTo: 'off', mtModelPath: '', translateAccepted: false,
 };
@@ -50,7 +51,7 @@ export function exeDir(): string {
 }
 
 /** Company-wide defaults that IT can drop next to the exe: koetori.config.json */
-type OrgConfig = Partial<Settings> & { modelDownloadUrl?: string; translateModelDownloadUrl?: string };
+type OrgConfig = Partial<Settings> & { modelDownloadUrl?: string; nanoModelDownloadUrl?: string; translateModelDownloadUrl?: string };
 function orgConfig(): OrgConfig {
   const files = [exeDir(), path.join(exeDir(), 'resources')].map((d) => path.join(d, 'koetori.config.json'));
   if (process.env.KOETORI_CONFIG) files.unshift(process.env.KOETORI_CONFIG);
@@ -63,9 +64,12 @@ function orgConfig(): OrgConfig {
 export type ModelKind = 'asr' | 'mt';
 export function modelDownloadUrl(kind: ModelKind): string {
   const o = orgConfig();
-  return kind === 'asr'
-    ? o.modelDownloadUrl || DEFAULT_ASR_MODEL_URL
-    : o.translateModelDownloadUrl || 'https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf';
+  if (kind === 'asr') {
+    return loadSettings().asrModel === 'nano'
+      ? o.nanoModelDownloadUrl || NANO_ASR_MODEL_URL
+      : o.modelDownloadUrl || DEFAULT_ASR_MODEL_URL;
+  }
+  return o.translateModelDownloadUrl || 'https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q4_K_M.gguf';
 }
 
 const root = () => app.getPath('userData');
@@ -78,9 +82,11 @@ export function loadSettings(): Settings {
   try { user = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first run */ }
   const org = orgConfig();
   delete org.modelDownloadUrl;
+  delete org.nanoModelDownloadUrl;
   delete org.translateModelDownloadUrl;
   const merged = { ...DEFAULTS, ...org, ...user };
   if (merged.source !== 'mic' && merged.source !== 'system' && merged.source !== 'mix') merged.source = DEFAULTS.source;
+  if (merged.asrModel !== 'standard' && merged.asrModel !== 'nano') merged.asrModel = DEFAULTS.asrModel;
   return merged;
 }
 
@@ -99,8 +105,8 @@ export function findModel(s: Settings, kind: ModelKind = 'asr'): string | null {
   const list = (dir: string, keep: (n: string) => boolean) => {
     try { return fs.readdirSync(dir).filter(keep).sort().map((n) => path.join(dir, n)); } catch { return []; /* missing dir */ }
   };
-  // ASR: a current model anywhere wins over an obsolete one, so a finished upgrade takes over at once.
-  if (kind === 'asr') return pickAsrModel(dirs.flatMap((d) => list(d, isAsrModelFile)));
+  // ASR: the wanted size wins, then any current model, then an obsolete one, so a finished download takes over at once.
+  if (kind === 'asr') return pickAsrModel(dirs.flatMap((d) => list(d, isAsrModelFile)), s.asrModel);
   for (const dir of dirs) {
     const f = list(dir, (n) => n.toLowerCase().endsWith('.gguf') && /hy-mt|plamo/i.test(n));
     if (f.length) return f[0];
@@ -109,15 +115,18 @@ export function findModel(s: Settings, kind: ModelKind = 'asr'): string | null {
 }
 
 /**
- * Delete the app's own copies of obsolete ASR models (only under userData/models, never a file the user
- * picked or one IT placed next to the exe). Call it with the model unloaded: Windows cannot delete a
- * memory-mapped file. A file that is still locked stays and is retried on the next start.
+ * Delete the app's own copies of ASR models that are no longer needed: obsolete models, and the other size
+ * once the wanted one is in use. Only under userData/models, never a file the user picked or one IT placed
+ * next to the exe. Call it with the model unloaded: Windows cannot delete a memory-mapped file. A file that
+ * is still locked stays and is retried on the next start.
  */
-export async function pruneObsoleteAsrModels(protect: string[] = []): Promise<string[]> {
+export async function pruneStaleAsrModels(s: Settings = loadSettings()): Promise<string[]> {
+  const keepSizes = asrSizesToKeep(findModel(s, 'asr'), s.asrModel);
+  if (!keepSizes) return [];
   let names: string[] = [];
   try { names = await fsp.readdir(modelsDir()); } catch { return []; }
   const removed: string[] = [];
-  for (const n of obsoleteAsrFiles(names, protect)) {
+  for (const n of staleAsrFiles(names, keepSizes, [s.modelPath])) {
     try { await fsp.unlink(path.join(modelsDir(), n)); removed.push(n); } catch { /* locked or gone */ }
   }
   return removed;

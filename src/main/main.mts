@@ -6,7 +6,7 @@ import * as store from './store.mjs';
 import * as asr from './asr.mjs';
 import * as mt from './translate.mjs';
 import * as dl from './download.mjs';
-import { isObsoleteAsrModel, needsAsrUpgrade } from './models.mjs';
+import { needsAsrDownload } from './models.mjs';
 import { isAllowedPermissionCheck, isAllowedPermissionRequest, resolveDisplayMediaRequest } from './media-permissions.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,12 +86,28 @@ app.on('window-all-closed', () => app.quit());
 // ---------- settings / model ----------
 
 ipcMain.handle('settings:get', () => store.loadSettings());
-ipcMain.handle('settings:set', (_e, patch: Partial<store.Settings>) => {
+ipcMain.handle('settings:set', async (_e, patch: Partial<store.Settings>) => {
   const before = store.loadSettings();
   const after = store.saveSettings(patch);
   if (before.modelPath !== after.modelPath || before.backend !== after.backend || before.threads !== after.threads) asr.unload();
+  if (before.asrModel !== after.asrModel) await switchAsrModel();
   return after;
 });
+
+/** Standard ⇄ nano: drop a download of the other size, use the wanted one if present, else fetch it. */
+async function switchAsrModel() {
+  await dl.stop('asr');
+  // getStatus() reports 'ready' only while the model to use now is the loaded one.
+  if (asr.getStatus().state !== 'ready') {
+    // Swap between jobs; a running transcription finishes on the model it started with.
+    // Deleting the other size may fail while it is still loaded (Windows locks it), so retry once unloaded.
+    asr.unloadWhenIdle()
+      .then(() => { send('asr:status', asr.getStatus()); asr.ensureLoaded().catch(() => {}); return store.pruneStaleAsrModels(); })
+      .then((removed) => { if (removed.length) logLine(`removed unused model: ${removed.join(', ')}`); })
+      .catch(() => {});
+  }
+  ensureModels();
+}
 
 ipcMain.handle('asr:status', () => asr.getStatus());
 ipcMain.handle('asr:load', async () => { await asr.ensureLoaded(); return asr.getStatus(); });
@@ -108,25 +124,25 @@ ipcMain.handle('asr:openModelsDir', async () => {
   await shell.openPath(store.modelsDir());
 });
 
-/** A newly downloaded ASR model takes over: swap it in between jobs, then delete the obsolete one. */
+/** A newly downloaded ASR model takes over: swap it in between jobs, then delete the ones no longer needed. */
 async function onAsrModelDownloaded() {
   await asr.unloadWhenIdle();
-  const removed = await store.pruneObsoleteAsrModels([store.loadSettings().modelPath]);
-  if (removed.length) logLine(`removed obsolete model: ${removed.join(', ')}`);
+  const removed = await store.pruneStaleAsrModels();
+  if (removed.length) logLine(`removed unused model: ${removed.join(', ')}`);
   send('asr:status', asr.getStatus());
   asr.ensureLoaded().catch(() => {});
 }
 
-/** Setup without any clicks: fetch whatever model is missing, and move off an obsolete ASR model. */
+/** Setup without any clicks: fetch whatever model is missing, of the wanted size, and move off an obsolete one. */
 function ensureModels() {
   const s = store.loadSettings();
   const found = store.findModel(s, 'asr');
-  if (!found || needsAsrUpgrade(found, s.modelPath, store.modelDownloadUrl('asr'))) {
-    // On an upgrade the old model keeps working until the new one is complete.
+  if (!found || needsAsrDownload(found, s.modelPath, store.modelDownloadUrl('asr'))) {
+    // Meanwhile the model already here keeps working until the new one is complete.
     dl.download('asr').then(onAsrModelDownloaded).catch(() => {});
-  } else if (!isObsoleteAsrModel(found)) {
-    // An old copy can remain when deleting it failed last time (e.g. the file was still locked).
-    store.pruneObsoleteAsrModels([s.modelPath]).catch(() => {});
+  } else {
+    // A copy can remain when deleting it failed last time (e.g. the file was still locked).
+    store.pruneStaleAsrModels(s).catch(() => {});
   }
   if (s.translateTo !== 'off' && !store.findModel(s, 'mt')) {
     dl.download('mt').then(() => send('mt:status', mt.getStatus())).catch(() => {});

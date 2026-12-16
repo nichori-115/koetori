@@ -6,7 +6,7 @@ export interface RecordingMeta {
   status: RecStatus; error?: string; segments: Segment[];
 }
 export interface Settings {
-  modelPath: string; language: string; backend: 'auto' | 'cpu' | 'vulkan' | 'cuda' | 'metal';
+  modelPath: string; asrModel: 'standard' | 'nano'; language: string; backend: 'auto' | 'cpu' | 'vulkan' | 'cuda' | 'metal';
   threads: number; liveTranscribe: boolean; micDeviceId: string;
   micNoiseSuppression: boolean; micAutoGain: boolean; source: 'mic' | 'system' | 'mix';
   translateTo: string; mtModelPath: string; translateAccepted: boolean;
