@@ -17,6 +17,13 @@ export interface AsrStatus {
 }
 export interface DlState { kind: 'asr' | 'mt'; state: 'idle' | 'downloading' | 'retrying' | 'done' | 'error'; got: number; total: number; bytesPerSec: number; error?: string; attempt?: number }
 export interface MtStatus { state: 'off' | 'no-model' | 'idle' | 'loading' | 'ready' | 'error'; modelPath: string | null; gpu?: string; error?: string }
+export type LiveSegmentResult =
+  | { status: 'ok'; segment: Segment; waitMs: number; runMs: number; audioSec: number }
+  | { status: 'empty'; waitMs: number; runMs: number; audioSec: number }
+  | { status: 'skipped' };
+export type LiveTranslateResult =
+  | { status: 'ok'; tr: string; trLang: string; waitMs: number; runMs: number }
+  | { status: 'skipped' };
 type Fmt = 'txt' | 'txt-ts' | 'md' | 'srt';
 export interface Api {
   platform: string;
@@ -32,11 +39,14 @@ export interface Api {
   dlCancel(kind: 'asr' | 'mt'): Promise<void>;
   mtStatus(): Promise<MtStatus>;
   mtSetTarget(to: string, accepted?: boolean): Promise<Settings>;
+  clearLiveMt(): Promise<void>;
   pin(): Promise<boolean>;
   screenAccess(): Promise<string>;
   openScreenSettings(): Promise<void>;
   log(line: string): void;
   translateRecording(id: string): Promise<RecordingMeta>;
+  translateLive(id: string, start: number, end: number, text: string, language: string, to: string): Promise<LiveTranslateResult>;
+  transcribeLiveSegment(id: string, start: number, end: number, pcm: Float32Array, language: string): Promise<LiveSegmentResult>;
   transcribeSegment(id: string, start: number, end: number, pcm: Float32Array, language: string): Promise<Segment | null>;
   transcribePartial(pcm: Float32Array, language: string): Promise<string | null>;
   list(): Promise<RecordingMeta[]>;

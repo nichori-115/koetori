@@ -4,13 +4,15 @@ import { utilityProcess, type UtilityProcess } from 'electron';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSettings, findModel } from './store.mjs';
+import { compute, isCpuBackend } from './scheduler.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let child: UtilityProcess | null = null;
 let seq = 0;
 const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
-let loadedPath = '';
+let loadedKey = '';
 let loading: Promise<void> | null = null;
+let intentionalKill = false;
 
 export type MtState = 'off' | 'no-model' | 'idle' | 'loading' | 'ready' | 'error';
 export interface MtStatus { state: MtState; modelPath: string | null; gpu?: string; error?: string }
@@ -38,10 +40,14 @@ function worker(): UtilityProcess {
     if (m.ok) p.resolve(m as unknown as Record<string, unknown>); else p.reject(new Error(m.error));
   });
   c.on('exit', (code) => {
-    child = null; loadedPath = '';
+    const planned = intentionalKill;
+    intentionalKill = false;
+    child = null; loadedKey = '';
     for (const p of pending.values()) p.reject(new Error(`翻訳プロセスが終了しました (${code})`));
     pending.clear();
-    if (status.state === 'ready' || status.state === 'loading') setStatus({ ...status, state: 'error', error: `翻訳プロセスが終了しました (${code})` });
+    if (!planned && (status.state === 'ready' || status.state === 'loading')) {
+      setStatus({ ...status, state: 'error', error: `翻訳プロセスが終了しました (${code})` });
+    }
   });
   child = c;
   return c;
@@ -55,17 +61,24 @@ function call(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
   });
 }
 
+export function isOnCpu(): boolean {
+  return status.state !== 'ready' || isCpuBackend(status.gpu);
+}
+
 export async function ensureLoaded(): Promise<void> {
-  const p = findModel(loadSettings(), 'mt');
+  const s = loadSettings();
+  const p = findModel(s, 'mt');
   if (!p) throw new Error('翻訳モデルがありません');
-  if (loadedPath === p && child) return;
+  const key = `${p}|${s.threads}`;
+  if (loadedKey === key && child) return;
   if (loading) { await loading; return ensureLoaded(); }
   loading = (async () => {
     setStatus({ state: 'loading', modelPath: p });
     try {
-      const r = await call({ type: 'load', modelPath: p });
-      loadedPath = p;
+      const r = await call({ type: 'load', modelPath: p, threads: s.threads });
+      loadedKey = key;
       setStatus({ state: 'ready', modelPath: p, gpu: String(r.gpu ?? '') });
+      compute.poke();
     } catch (e) {
       setStatus({ state: 'error', modelPath: p, error: (e as Error).message });
       throw e;
@@ -74,13 +87,49 @@ export async function ensureLoaded(): Promise<void> {
   try { await loading; } finally { loading = null; }
 }
 
-export function unload(): void {
-  child?.kill(); child = null; loadedPath = '';
+export function clearLiveQueue(): void {
+  compute.clearLiveMt();
 }
 
+export function unload(): void {
+  compute.clearLiveMt();
+  if (child) {
+    intentionalKill = true;
+    child.kill();
+    child = null;
+  }
+  loadedKey = '';
+  const s = loadSettings();
+  const p = findModel(s, 'mt');
+  if (s.translateTo === 'off') setStatus({ state: 'off', modelPath: p });
+  else if (!p) setStatus({ state: 'no-model', modelPath: null });
+  else setStatus({ state: 'idle', modelPath: p });
+}
+
+export type LiveMtResult =
+  | { status: 'ok'; text: string; waitMs: number; runMs: number }
+  | { status: 'skipped' };
+
+/** Live caption translation: runs below live ASR priority with a bounded queue so translation never delays speech recognition. */
+export async function translateLive(text: string, to: string): Promise<LiveMtResult> {
+  if (!text.trim()) return { status: 'skipped' };
+  const res = await compute.enqueueMtLive(async () => {
+    const st = loadSettings();
+    if (st.translateTo !== to || !findModel(st, 'mt')) return null;
+    await ensureLoaded();
+    const r = await call({ type: 'translate', text, to });
+    return String(r.text ?? '');
+  });
+  if (res.status === 'skipped' || res.value === null) return { status: 'skipped' };
+  return { status: 'ok', text: res.value, waitMs: res.waitMs, runMs: res.runMs };
+}
+
+/** Offline translation (library translate / offline segment): lossless, yields to live captions. */
 export async function translate(text: string, to: string): Promise<string> {
   if (!text.trim()) return '';
-  await ensureLoaded();
-  const r = await call({ type: 'translate', text, to });
-  return String(r.text ?? '');
+  return compute.enqueueMtOffline(async () => {
+    await ensureLoaded();
+    const r = await call({ type: 'translate', text, to });
+    return String(r.text ?? '');
+  });
 }

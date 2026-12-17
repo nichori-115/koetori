@@ -3,6 +3,7 @@ import { Capture, type CaptureSource, TestAudioBuffer, classifyCaptureError, enc
 import { Segmenter, segmentAll } from './segmenter.js';
 import { targetAfterLanguageChange, languageAfterTargetChange } from './langpair.js';
 import { asrModelLabel } from './modellabel.js';
+import { LivePerfTracker } from './liveperf.js';
 
 const VC_REDIST_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
 
@@ -82,6 +83,10 @@ let partial: { id: number; at: number; text: string } | null = null;
 let partialBusy = false;
 let partialLen = 0;
 let rec: RecState | null = null;
+const livePerf = new LivePerfTracker();
+let lastLagState = false;
+let lastMtSkipState = false;
+let lastSkipLogAt = 0;
 
 const asrReady = () => asr.state !== 'no-model';
 const srcName = () => (settings.source === 'mic' ? 'マイク' : settings.source === 'mix' ? 'マイク+PC音声' : 'PC音声');
@@ -115,7 +120,18 @@ function renderStatus() {
     // While a newer model downloads in the background, captions keep running on the current one.
     const upgrading = d.state === 'downloading' ? ` · 音声認識モデルを取得中 ${pct(d)}%` : '';
     const job = [...jobs.values()][0];
-    set('ok', (job ? `実行中 · ${job.label} ${job.done}/${job.total}` : '実行中') + upgrading, ['一時停止', pauseListening]);
+    const now = Date.now();
+    const lagging = livePerf.isLagging(listener.pending, now);
+    const mtSkipped = settings.translateTo !== 'off' && livePerf.isMtSkippedRecently(now);
+    lastLagState = lagging;
+    lastMtSkipState = mtSkipped;
+    if (lagging) {
+      set('warn', (job ? `実行中 · 字幕が遅延中 · ${job.label} ${job.done}/${job.total}` : '実行中 · 字幕が遅延中') + upgrading, ['一時停止', pauseListening]);
+    } else if (mtSkipped) {
+      set('ok', (job ? `実行中 · 認識優先中 · ${job.label} ${job.done}/${job.total}` : '実行中 · 認識を優先中（一部翻訳を省略）') + upgrading, ['一時停止', pauseListening]);
+    } else {
+      set('ok', (job ? `実行中 · ${job.label} ${job.done}/${job.total}` : '実行中') + upgrading, ['一時停止', pauseListening]);
+    }
   }
   else set('', '一時停止中', ['再開', () => { listener.userPaused = false; startListening(); }]);
 
@@ -142,6 +158,7 @@ function renderLive() {
   if (atBottom) caps.scrollTop = caps.scrollHeight;
   const hasContent = captions.length > 0 || !!partial;
   renderCapError(hasContent);
+  renderCapNotice(hasContent);
   renderEmpty(hasContent);
 }
 
@@ -154,6 +171,37 @@ function renderCapError(hasContent: boolean) {
     listener.needsPermission
       ? h('button', { class: 'btn', onclick: () => api.openScreenSettings() }, 'システム設定を開く')
       : h('button', { class: 'btn', onclick: () => { listener.userPaused = false; listener.retries = 0; startListening(); } }, '再試行'),
+  );
+}
+
+async function switchToNano() {
+  settings = await api.setSettings({ asrModel: 'nano' });
+  asr = await api.asrStatus();
+  livePerf.reset();
+  renderSettingsStatus();
+  renderStatus();
+  renderLive();
+  toast('軽量 nano モデルを取得しています（終わると自動で切り替わります）', 5000);
+}
+
+function renderCapNotice(hasContent: boolean) {
+  const box = $('#cap-notice');
+  const show = hasContent && listener.running && !listener.error && livePerf.shouldSuggestNano({
+    asrModel: settings.asrModel,
+    explicitModelPath: settings.modelPath,
+    loadedModelPath: asr.modelPath,
+    downloadingAsr: dls.asr.state === 'downloading',
+    isCpuBackend: !asr.backend || /^cpu/i.test(asr.backend),
+    translateEnabled: settings.translateTo !== 'off',
+  });
+  if (!show) { box.hidden = true; box.replaceChildren(); return; }
+  // Avoid replacing children while already visible so clicks on the buttons are not dropped mid-render.
+  if (!box.hidden && box.childElementCount > 0) return;
+  box.hidden = false;
+  box.replaceChildren(
+    h('span', {}, '処理が追いつかず字幕が遅れています。軽量な Nano モデル（約4倍速い）に切り替えると改善します。'),
+    h('button', { class: 'btn primary', onclick: () => void switchToNano() }, 'Nano に切り替え'),
+    h('button', { class: 'btn', onclick: () => { livePerf.dismissNano(); renderLive(); } }, '閉じる'),
   );
 }
 
@@ -200,14 +248,18 @@ function renderEmpty(hasContent: boolean) {
 
 function tick() {
   $('#smeter i').style.width = `${Math.min(100, Math.sqrt(listener.cap?.level ?? 0) * 110)}%`;
-  if (rec) renderStatus();
+  const now = Date.now();
+  const lagging = livePerf.isLagging(listener.pending, now);
+  const mtSkipped = settings.translateTo !== 'off' && livePerf.isMtSkippedRecently(now);
+  if (rec || lagging !== lastLagState || mtSkipped !== lastMtSkipState) renderStatus();
   livePreview();
 }
 
 /** Re-transcribe the utterance in progress so words show up while they are being said.
- *  At most one request in flight; the main process skips it whenever a final transcript is running. */
+ *  At most one request in flight; skipped when final captions are waiting or CPU is near saturation. */
 function livePreview() {
   if (partialBusy || asr.state !== 'ready') return;
+  if (!livePerf.allowPartial(listener.pending, Date.now())) return;
   const cur = listener.seg?.current();
   if (!cur || cur.speechSec < 0.4) return;
   if (partial && partial.id !== cur.id) { partial = null; partialLen = 0; }
@@ -287,6 +339,7 @@ async function stopListening() {
   listener.cap = null; listener.running = false;
   partial = null; partialLen = 0;
   clearInterval(listener.timer);
+  api.clearLiveMt().catch(() => {});
   await cap?.stop();
   listener.seg?.flush();
   listener.seg = null;
@@ -310,6 +363,7 @@ function onSegment(start: number, end: number, pcm: Float32Array) {
   const at = Date.now() - (listener.sample / SR - start) * 1000;
   const r = rec && rec.liveOk ? rec : null;
   const off = r ? r.startSample / SR : 0;
+  const lang = settings.language;
   listener.pending++;
   if (r) r.pending++;
   // Keep the preview text on screen (dimmed) until the final transcript replaces it.
@@ -319,13 +373,39 @@ function onSegment(start: number, end: number, pcm: Float32Array) {
   if (captions.length > 500) captions.splice(0, captions.length - 500);
   renderLive();
   const drop = () => { const i = captions.indexOf(entry); if (i >= 0) captions.splice(i, 1); };
-  api.transcribeSegment(r ? r.meta.id : '', Math.max(0, start - off), Math.max(0, end - off), pcm, settings.language)
-    .then((s) => {
-      if (!s) { drop(); return; }
-      entry.text = s.text; entry.tr = s.tr; entry.pending = false;
+  const recId = r ? r.meta.id : '';
+  api.transcribeLiveSegment(recId, Math.max(0, start - off), Math.max(0, end - off), pcm, lang)
+    .then((res) => {
+      if (res.status === 'skipped') {
+        const now = Date.now();
+        livePerf.recordAsrSkipped(now);
+        if (now - lastSkipLogAt > 10_000) { lastSkipLogAt = now; api.log('live asr skipped (backlog)'); }
+        // Remove empty placeholders so stale dots never pile up; keep any preview text already shown.
+        if (!entry.text) drop(); else entry.pending = false;
+        return;
+      }
+      livePerf.recordAsrOk(res.audioSec, res.runMs, res.waitMs, Date.now());
+      if (res.status === 'empty') { drop(); return; }
+      const s = res.segment;
+      entry.text = s.text; entry.pending = false;
+      const target = settings.translateTo;
+      if (target !== 'off' && target !== lang && mt.state !== 'no-model') {
+        api.translateLive(recId, s.start, s.end, s.text, lang, target)
+          .then((trRes) => {
+            if (trRes.status === 'ok') {
+              livePerf.recordMtOk(Date.now());
+              if (settings.translateTo === target) entry.tr = trRes.tr;
+            } else if (settings.translateTo === target) {
+              livePerf.recordMtSkipped(Date.now());
+            }
+            renderStatus();
+            if (view === 'live') renderLive();
+          })
+          .catch(() => {});
+      }
     })
     .catch((e) => { drop(); if (r) r.failed = (e as Error).message; })
-    .finally(() => { listener.pending--; if (r) r.pending--; renderLive(); });
+    .finally(() => { listener.pending--; if (r) r.pending--; renderStatus(); renderLive(); });
 }
 
 // ---------------- recording (optional layer on top of live captions) ----------------
@@ -836,7 +916,11 @@ async function openSettings() {
 
 function bindSettings() {
   const save = async (p: Partial<Settings>) => { settings = await api.setSettings(p); asr = await api.asrStatus(); renderSettingsStatus(); renderStatus(); };
-  $('#s-asr-model').addEventListener('change', (e) => save({ asrModel: (e.target as HTMLSelectElement).value as Settings['asrModel'] }));
+  $('#s-asr-model').addEventListener('change', async (e) => {
+    await save({ asrModel: (e.target as HTMLSelectElement).value as Settings['asrModel'] });
+    livePerf.reset();
+    renderLive();
+  });
   $('#s-backend').addEventListener('change', (e) => save({ backend: (e.target as HTMLSelectElement).value as Settings['backend'] }));
   $('#s-threads').addEventListener('change', (e) => save({ threads: Math.max(0, parseInt((e.target as HTMLInputElement).value) || 0) }));
   // A mic setting only takes effect when capture restarts: restart whichever mic capture is running.
@@ -958,14 +1042,15 @@ async function boot() {
     if (act === 'library') showView('library');
     if (act === 'settings') openSettings();
     if (act === 'models') api.openModelsDir();
-    if (act === 'clear') { captions = []; partial = null; renderLive(); }
+    if (act === 'clear') { captions = []; partial = null; api.clearLiveMt().catch(() => {}); renderLive(); }
   });
   $('#search').addEventListener('input', renderList);
   bindSettings();
 
   api.onHotkey(() => toggleRecording());
   api.onAsrStatus((s) => {
-    const was = asr.state; asr = s;
+    const was = asr.state; const prevPath = asr.modelPath; asr = s;
+    if (prevPath !== s.modelPath) livePerf.reset();
     renderStatus(); if (view === 'live') renderLive(); renderSettingsStatus();
     if (was === 'no-model' && s.state !== 'no-model') { refreshList().then(processPending); if (current) renderDetail(); if (!listener.userPaused) startListening(); }
   });
