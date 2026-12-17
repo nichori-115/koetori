@@ -1,7 +1,7 @@
 {
   "name": "koetori",
   "productName": "Koetori",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Voice recorder + transcription powered by Cohere Transcribe",
   "main": "dist/main/main.mjs",
   "author": "Takaki",
