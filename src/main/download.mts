@@ -56,7 +56,11 @@ export function download(kind: store.ModelKind): Promise<string> {
     await fsp.mkdir(store.modelsDir(), { recursive: true });
     const dest = path.join(store.modelsDir(), name);
     let lastErr: Error | null = null;
-    for (let attempt = 0; attempt < 30; attempt++) {
+    // Failed attempts in a row. A connection that moved the file forward before failing starts the
+    // count (and the back-off) over, so a long download over a flaky line is not given up on.
+    let strikes = 0;
+    while (strikes < 30) {
+      const before = await partSize(dest);
       try {
         await once(kind, url, dest, ac.signal);
         set(kind, { state: 'done', error: undefined });
@@ -64,8 +68,10 @@ export function download(kind: store.ModelKind): Promise<string> {
       } catch (e) {
         if (ac.signal.aborted) { set(kind, { state: 'error', error: 'キャンセルしました' }); throw e; }
         lastErr = e as Error;
-        set(kind, { state: 'retrying', error: lastErr.message, attempt: attempt + 1 });
-        await sleep(Math.min(60_000, 2000 * 2 ** Math.min(attempt, 5)), ac.signal);
+        if ((await partSize(dest)) - before >= PROGRESS_RESET) strikes = 0;
+        strikes++;
+        set(kind, { state: 'retrying', error: lastErr.message, attempt: strikes });
+        await sleep(Math.min(60_000, 2000 * 2 ** Math.min(strikes - 1, 5)), ac.signal);
       }
     }
     set(kind, { state: 'error', error: lastErr?.message });
@@ -75,10 +81,38 @@ export function download(kind: store.ModelKind): Promise<string> {
   return p;
 }
 
-async function once(kind: store.ModelKind, url: string, dest: string, signal: AbortSignal) {
+const partSize = (dest: string) => fsp.stat(dest + '.part').then((s) => s.size, () => 0);
+
+// A connection can hang without an error, or crawl along at a few KB/s, and stay that way.
+// Reconnecting (the download resumes where it stopped) usually gets a normal speed back.
+const WATCH_MS = 30_000;               // judge the speed over this window
+const MIN_BYTES_PER_WINDOW = 256 * 1024; // < ~8.5 KB/s over the window: reconnect
+const PROGRESS_RESET = 8 * 1024 * 1024;
+
+async function once(kind: store.ModelKind, url: string, dest: string, outer: AbortSignal) {
+  const ac = new AbortController();
+  const onOuter = () => ac.abort();
+  outer.addEventListener('abort', onOuter, { once: true });
+  let windowBytes = 0, windowStart = Date.now(), stalled = false;
+  const watchdog = setInterval(() => {
+    if (Date.now() - windowStart < WATCH_MS) return;
+    if (windowBytes < MIN_BYTES_PER_WINDOW) { stalled = true; ac.abort(); }
+    windowBytes = 0; windowStart = Date.now();
+  }, 5000);
+  try {
+    await transfer(kind, url, dest, ac.signal, (n) => { windowBytes += n; });
+  } catch (e) {
+    if (stalled && !outer.aborted) throw new Error('通信が止まったので接続し直します');
+    throw e;
+  } finally {
+    clearInterval(watchdog);
+    outer.removeEventListener('abort', onOuter);
+  }
+}
+
+async function transfer(kind: store.ModelKind, url: string, dest: string, signal: AbortSignal, onBytes: (n: number) => void) {
   const part = dest + '.part';
-  let have = 0;
-  try { have = (await fsp.stat(part)).size; } catch { /* fresh */ }
+  const have = await partSize(dest);
   const res = await net.fetch(url, { signal, headers: have ? { Range: `bytes=${have}-` } : {} });
   if (res.status === 416 && have) {       // already complete
     await fsp.rename(part, dest);
@@ -99,6 +133,7 @@ async function once(kind: store.ModelKind, url: string, dest: string, signal: Ab
       const { done, value } = await reader.read();
       if (done) break;
       got += value.byteLength; winBytes += value.byteLength;
+      onBytes(value.byteLength);
       if (!out.write(value)) await new Promise((r) => out.once('drain', r));
       const now = Date.now();
       if (now - lastEmit > 400) {
