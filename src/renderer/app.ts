@@ -1,6 +1,10 @@
 import type { RecordingMeta, Settings, AsrStatus, Segment, DlState, MtStatus } from './types.js';
 import { Capture, type CaptureSource, TestAudioBuffer, classifyCaptureError, encodeWav, toPcm16, decodeToMono16k, listMics, mimeFor, SR } from './audio.js';
 import { Segmenter, segmentAll } from './segmenter.js';
+import { targetAfterLanguageChange, languageAfterTargetChange } from './langpair.js';
+import { asrModelLabel } from './modellabel.js';
+
+const VC_REDIST_URL = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
 
 const api = window.api;
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -100,6 +104,9 @@ function renderStatus() {
   else if (d.state === 'error' && !asrReady()) set('err', `モデルの取得に失敗: ${d.error ?? ''}`, ['再試行', () => api.dlStart('asr')]);
   else if (asr.state === 'no-model') set('err', '音声認識モデルがありません', ['ダウンロード', () => api.dlStart('asr')]);
   else if (asr.state === 'loading') set('warn', 'モデルを読み込み中…');
+  else if (asr.state === 'error' && /Visual C\+\+/.test(asr.error ?? '')) {
+    set('err', 'Visual C++ ランタイムが必要です', ['ダウンロード', () => { window.open(VC_REDIST_URL); }]);
+  }
   else if (asr.state === 'error') set('err', 'モデル読込エラー', ['詳細', openSettings]);
   else if (listener.needsPermission) set('err', 'スピーカー音声の収録が許可されていません', ['設定を開く', () => api.openScreenSettings()]);
   else if (listener.error) set('err', `${srcName()}の音声を取得できません`, ['再試行', () => { listener.userPaused = false; listener.retries = 0; startListening(); }]);
@@ -113,7 +120,7 @@ function renderStatus() {
   else set('', '一時停止中', ['再開', () => { listener.userPaused = false; startListening(); }]);
 
   const parts: string[] = [];
-  if (asr.state === 'ready') parts.push(`Cohere Transcribe${/nano/i.test(asr.modelPath ?? '') ? ' Nano' : ''} · ${asr.backend ?? ''}`);
+  if (asr.state === 'ready') parts.push(`${asrModelLabel(asr.modelPath)} · ${asr.backend ?? ''}`);
   if (settings?.translateTo !== 'off' && mt.state === 'ready') parts.push(`Hy-MT3 翻訳 · ${mt.gpu ?? ''}`);
   right.textContent = parts.join('   ');
 }
@@ -900,11 +907,31 @@ async function setSource(src: CaptureSource) {
   }
 }
 
+const optionLabel = (sel: string, value: string) =>
+  ((($(sel) as HTMLSelectElement).querySelector(`option[value="${value}"]`)?.textContent) ?? value).replace(/^→\s*/, '');
+
 async function setTranslate(to: string) {
+  const prev = settings.translateTo;
+  // Translating into the language being spoken does nothing: move the spoken language instead.
+  const lang = languageAfterTargetChange(settings.language, prev, to);
+  if (lang) settings = await api.setSettings({ language: lang });
   settings = await api.mtSetTarget(to);
   mt = await api.mtStatus();
   renderBar(); renderStatus();
-  if (to !== 'off') toast(mt.state === 'no-model' ? '翻訳モデルを取得しています（約 1.1GB・初回だけ）' : '翻訳をオンにしました');
+  if (lang) toast(`話す言語を ${optionLabel('#lang', lang)} に切り替えました`);
+  else if (to !== 'off') toast(mt.state === 'no-model' ? '翻訳モデルを取得しています（約 1.3GB・初回だけ）' : '翻訳をオンにしました');
+}
+
+async function setLanguage(lang: string) {
+  const prev = settings.language;
+  settings = await api.setSettings({ language: lang });
+  const to = targetAfterLanguageChange(prev, lang, settings.translateTo);
+  if (to) {
+    settings = await api.mtSetTarget(to);
+    mt = await api.mtStatus();
+    toast(`翻訳先を ${optionLabel('#tr', to)} に切り替えました`);
+  }
+  renderBar(); renderStatus();
 }
 
 // ---------------- boot ----------------
@@ -917,7 +944,7 @@ async function boot() {
   $('#src-sys').addEventListener('click', () => setSource('system'));
   $('#src-mic').addEventListener('click', () => setSource('mic'));
   $('#src-mix').addEventListener('click', () => setSource('mix'));
-  $('#lang').addEventListener('change', async (e) => { settings = await api.setSettings({ language: (e.target as HTMLSelectElement).value }); });
+  $('#lang').addEventListener('change', (e) => setLanguage((e.target as HTMLSelectElement).value));
   $('#tr').addEventListener('change', (e) => setTranslate((e.target as HTMLSelectElement).value));
   $('#rec').addEventListener('click', toggleRecording);
   $('#lib').addEventListener('click', () => showView(view === 'library' ? 'live' : 'library'));

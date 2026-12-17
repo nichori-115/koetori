@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadSettings, findModel } from './store.mjs';
 import { normalizeLevel } from './loudness.mjs';
+import { checkVcRuntime, vcMessage } from './vcruntime.mjs';
 
 type Lib = typeof import('transcribe-cpp');
 let lib: Lib | null = null;
@@ -82,6 +83,8 @@ export async function ensureLoaded(): Promise<void> {
     unloadQuiet();
     setStatus({ state: 'loading', modelPath: path });
     try {
+      const vc = await checkVcRuntime();
+      if (!vc.ok) throw new Error(vcMessage(vc));
       const l = await getLib();
       const m = await l.TranscribeModel.load(path, { backend: s.backend as Backend });
       model = m;
