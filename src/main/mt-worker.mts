@@ -1,43 +1,52 @@
 // Runs in an Electron utilityProcess. llama.cpp (node-llama-cpp) and transcribe.cpp each ship
 // their own ggml; loading both into one process crashes, so translation lives here, isolated.
 import type { LlamaModel, LlamaContext, LlamaCompletion } from 'node-llama-cpp';
+import os from 'node:os';
+import { resolveThreads } from './scheduler.mjs';
 
-type Msg = { id: number; type: 'load'; modelPath: string } | { id: number; type: 'translate'; text: string; to: string } | { id: number; type: 'unload' };
+type Msg = { id: number; type: 'load'; modelPath: string; threads?: number } | { id: number; type: 'translate'; text: string; to: string } | { id: number; type: 'unload' };
 const port = (process as unknown as { parentPort: { on(ev: 'message', fn: (e: { data: Msg }) => void): void; postMessage(m: unknown): void } }).parentPort;
+// Translation is lower priority than live audio capture and speech recognition.
+try { os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not permitted */ }
 
 let model: LlamaModel | null = null;
 let ctx: LlamaContext | null = null;
 let completion: LlamaCompletion | null = null;
 let gpu = '';
 let loaded = '';
+let loadedPath = '';
 
-async function load(p: string) {
-  if (loaded === p && completion) return;
+async function load(p: string, threads = 0) {
+  const key = `${p}|${threads}`;
+  if (loaded === key && completion) return;
   await unload();
   const { getLlama, LlamaCompletion } = await import('node-llama-cpp');
-  const llama = await getLlama({ build: 'never' });
+  const llama = await getLlama({ build: 'never', maxThreads: 0 });
   gpu = String(llama.gpu || 'cpu');
+  const nThreads = resolveThreads(threads, os.availableParallelism(), llama.cpuMathCores);
   model = await llama.loadModel({ modelPath: p });
-  ctx = await model.createContext({ contextSize: 2048 });
+  ctx = await model.createContext({ contextSize: 2048, threads: nThreads });
   completion = new LlamaCompletion({ contextSequence: ctx.getSequence() });
-  loaded = p;
+  loaded = key;
+  loadedPath = p;
 }
 async function unload() {
   completion?.dispose(); completion = null;
   await ctx?.dispose(); ctx = null;
   await model?.dispose(); model = null;
   loaded = '';
+  loadedPath = '';
 }
 const esc = (s: string) => s.replace(/<\|plamo:[a-z]+\|>|<｜hy_[^｜]*｜>/g, '');
 // Hy-MT3 wants the full language name in the instruction.
 const LANG: Record<string, string> = { en: 'English', ja: 'Japanese', 'zh-hans': 'Simplified Chinese', 'zh-hant': 'Traditional Chinese', ko: 'Korean' };
-const isHy = () => /hy-mt/i.test(loaded);
+const isHy = () => /hy-mt/i.test(loadedPath);
 
 let chain: Promise<unknown> = Promise.resolve();
 port.on('message', ({ data: m }) => {
   chain = chain.then(async () => {
     try {
-      if (m.type === 'load') { await load(m.modelPath); port.postMessage({ id: m.id, ok: true, gpu }); }
+      if (m.type === 'load') { await load(m.modelPath, m.threads ?? 0); port.postMessage({ id: m.id, ok: true, gpu }); }
       else if (m.type === 'unload') { await unload(); port.postMessage({ id: m.id, ok: true }); }
       else {
         if (!completion) throw new Error('model not loaded');
