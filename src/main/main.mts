@@ -6,6 +6,7 @@ import * as store from './store.mjs';
 import * as asr from './asr.mjs';
 import * as mt from './translate.mjs';
 import * as dl from './download.mjs';
+import { compute } from './scheduler.mjs';
 import { needsAsrDownload } from './models.mjs';
 import { isAllowedPermissionCheck, isAllowedPermissionRequest, resolveDisplayMediaRequest } from './media-permissions.mjs';
 
@@ -70,6 +71,7 @@ app.whenReady().then(async () => {
     }
   });
 
+  compute.setShouldShareCpu(() => asr.isOnCpu() && mt.isOnCpu());
   asr.setStatusListener((s) => send('asr:status', s));
   mt.setStatusListener((s) => send('mt:status', s));
   dl.onProgress((s) => send('dl:progress', s));
@@ -90,6 +92,7 @@ ipcMain.handle('settings:set', async (_e, patch: Partial<store.Settings>) => {
   const before = store.loadSettings();
   const after = store.saveSettings(patch);
   if (before.modelPath !== after.modelPath || before.backend !== after.backend || before.threads !== after.threads) asr.unload();
+  if (before.threads !== after.threads) mt.unload();
   if (before.asrModel !== after.asrModel) await switchAsrModel();
   return after;
 });
@@ -155,8 +158,10 @@ ipcMain.handle('dl:start', (_e, kind: store.ModelKind) => {
 ipcMain.handle('dl:cancel', (_e, kind: store.ModelKind) => dl.cancel(kind));
 
 ipcMain.handle('mt:status', () => mt.getStatus());
+ipcMain.handle('mt:clearLive', () => { mt.clearLiveQueue(); });
 ipcMain.handle('mt:setTarget', async (_e, to: string, accepted?: boolean) => {
   const s = store.saveSettings({ translateTo: to, ...(accepted ? { translateAccepted: true } : {}) });
+  mt.clearLiveQueue();
   if (to !== 'off' && !store.findModel(s, 'mt')) ensureModels();
   send('mt:status', mt.getStatus());
   return s;
@@ -255,15 +260,46 @@ ipcMain.handle('rec:importPaths', (_e, paths: string[]) => importFiles(paths));
 
 // Transcribe one speech segment and store it on the recording.
 ipcMain.handle('asr:partial', (_e, pcm: Float32Array, language: string) => asr.transcribeIfIdle(pcm, language).catch(() => null));
+// Live caption path: ASR runs first with a bounded queue; translation is decoupled into mt:live
+// so caption text appears immediately and translation never starves speech recognition.
+ipcMain.handle('asr:liveSegment', async (_e, id: string, start: number, end: number, pcm: Float32Array, language: string) => {
+  const res = await asr.transcribeLive(pcm, language);
+  if (res.status === 'skipped') return { status: 'skipped' as const };
+  if (!res.text) return { status: 'empty' as const, waitMs: res.waitMs, runMs: res.runMs, audioSec: res.audioSec };
+  const seg: store.Segment = { start, end, text: res.text };
+  if (id) {
+    await store.updateMeta(id, (m) => {
+      m.segments.push(seg);
+      m.segments.sort((a, b) => a.start - b.start);
+    });
+  }
+  return { status: 'ok' as const, segment: seg, waitMs: res.waitMs, runMs: res.runMs, audioSec: res.audioSec };
+});
+ipcMain.handle('mt:live', async (_e, id: string, start: number, end: number, text: string, language: string, to: string) => {
+  const st = store.loadSettings();
+  if (to === 'off' || to === language || st.translateTo !== to || !store.findModel(st, 'mt')) {
+    return { status: 'skipped' as const };
+  }
+  const res = await mt.translateLive(text, to);
+  if (res.status === 'skipped' || !res.text) return { status: 'skipped' as const };
+  if (id) {
+    await store.updateMeta(id, (m) => {
+      const target = m.segments.find((s) => s.start === start && s.end === end && s.text === text);
+      if (target) { target.tr = res.text; target.trLang = to; }
+    }).catch(() => {});
+  }
+  return { status: 'ok' as const, tr: res.text, trLang: to, waitMs: res.waitMs, runMs: res.runMs };
+});
+// Offline path (file import / post-recording refinement): lossless, lower priority than live captions.
 ipcMain.handle('asr:segment', async (_e, id: string, start: number, end: number, pcm: Float32Array, language: string) => {
-  const text = await asr.transcribe(pcm, language);
+  const text = await asr.transcribeOffline(pcm, language);
   if (!text) return null;
   const seg: store.Segment = { start, end, text };
   const st = store.loadSettings();
   if (st.translateTo !== 'off' && st.translateTo !== language && store.findModel(st, 'mt')) {
     try { seg.tr = await mt.translate(text, st.translateTo); seg.trLang = st.translateTo; } catch { /* keep the transcript */ }
   }
-  if (!id) return seg;            // live caption only, not part of a recording
+  if (!id) return seg;            // refine pass collects segments before swapping them in
   await store.updateMeta(id, (m) => {
     m.segments.push(seg);
     m.segments.sort((a, b) => a.start - b.start);
